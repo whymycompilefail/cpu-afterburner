@@ -1,5 +1,18 @@
+diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
+index 2b307c5..b11e8bc 100644
+--- a/common/CMakeLists.txt
++++ b/common/CMakeLists.txt
+@@ -93,6 +93,8 @@ add_library(${TARGET}
+     log.h
+     ngram-cache.cpp
+     ngram-cache.h
++    ngram-lz.cpp
++    ngram-lz.h
+     ngram-map.cpp
+     ngram-map.h
+     ngram-mod.cpp
 diff --git a/common/arg.cpp b/common/arg.cpp
-index 63e3427..8ff16a4 100644
+index 63e3427..c840c8e 100644
 --- a/common/arg.cpp
 +++ b/common/arg.cpp
 @@ -1763,6 +1763,22 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
@@ -25,6 +38,51 @@ index 63e3427..8ff16a4 100644
      add_opt(common_arg(
          {"-p", "--prompt"}, "PROMPT",
          "prompt to start generation with; for system message, use -sys",
+@@ -4282,6 +4298,44 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+         }
+     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+ 
++    add_opt(common_arg(
++        {"--spec-ngram-lz-size-m"}, "N",
++        string_format("maximum draft length for ngram-lz speculative decoding (default: %d)", params.speculative.ngram_lz.size_m),
++        [](common_params & params, int value) {
++            if (value < 1 || value > 1024) {
++                throw std::invalid_argument("ngram-lz size M must be between 1 and 1024 inclusive");
++            }
++            params.speculative.ngram_lz.size_m = value;
++        }
++    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
++    add_opt(common_arg(
++        {"--spec-ngram-lz-min-match"}, "N",
++        string_format("minimum total match length for ngram-lz speculative decoding (default: %d)", params.speculative.ngram_lz.min_match),
++        [](common_params & params, int value) {
++            if (value < 2 || value > 64) {
++                throw std::invalid_argument("ngram-lz min match must be between 2 and 64 inclusive");
++            }
++            params.speculative.ngram_lz.min_match = value;
++        }
++    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
++    add_opt(common_arg(
++        {"--spec-ngram-lz-max-candidates"}, "N",
++        string_format("recent candidate positions kept per key for ngram-lz (default: %d)", params.speculative.ngram_lz.max_candidates),
++        [](common_params & params, int value) {
++            if (value < 1 || value > 256) {
++                throw std::invalid_argument("ngram-lz max candidates must be between 1 and 256 inclusive");
++            }
++            params.speculative.ngram_lz.max_candidates = value;
++        }
++    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
++    add_opt(common_arg(
++        {"--spec-ngram-lz-gate"}, "<0|1>",
++        string_format("pause ngram-lz drafting after repeated low acceptance (default: %d)", (int) params.speculative.ngram_lz.gate),
++        [](common_params & params, int value) {
++            params.speculative.ngram_lz.gate = value != 0;
++        }
++    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
++
+     add_opt(common_arg(
+         {"--spec-ngram-simple-size-n"}, "N",
+         string_format("ngram size N for ngram-simple speculative decoding, length of lookup n-gram (default: %d)", params.speculative.ngram_simple.size_n),
 diff --git a/common/common.cpp b/common/common.cpp
 index a316b2a..d1bfa3a 100644
 --- a/common/common.cpp
@@ -39,10 +97,40 @@ index a316b2a..d1bfa3a 100644
      cparams.cb_eval_user_data = params.cb_eval_user_data;
      cparams.offload_kqv       = !params.no_kv_offload;
 diff --git a/common/common.h b/common/common.h
-index 39f855c..52f1780 100644
+index 39f855c..aeb8258 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -498,6 +498,10 @@ struct common_params {
+@@ -180,6 +180,7 @@ enum common_speculative_type {
+     COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V, // self-speculative decoding with n-gram keys and 4 m-gram values
+     COMMON_SPECULATIVE_TYPE_NGRAM_MOD,
+     COMMON_SPECULATIVE_TYPE_NGRAM_CACHE,   // self-speculative decoding with 3-level n-gram cache
++    COMMON_SPECULATIVE_TYPE_NGRAM_LZ,      // LZ-style multi-order n-gram self-speculative decoding
+     COMMON_SPECULATIVE_TYPE_COUNT          // number of types, unknown type
+ };
+ 
+@@ -367,6 +368,13 @@ struct common_params_speculative_ngram_cache {
+     std::string lookup_cache_dynamic; // path of dynamic ngram cache file for lookup decoding
+ };
+ 
++struct common_params_speculative_ngram_lz {
++    uint16_t size_m         = 48;   // maximum draft length
++    uint16_t min_match      = 4;    // minimum total match length
++    uint16_t max_candidates = 16;   // recent positions kept per key
++    bool     gate           = true; // stop drafting after repeated low acceptance
++};
++
+ struct common_params_speculative {
+     std::vector<enum common_speculative_type> types = { COMMON_SPECULATIVE_TYPE_NONE };
+ 
+@@ -382,6 +390,7 @@ struct common_params_speculative {
+     common_params_speculative_ngram_map ngram_map_k4v;
+ 
+     common_params_speculative_ngram_cache ngram_cache;
++    common_params_speculative_ngram_lz ngram_lz;
+ 
+     bool has_dft() const {
+         return !draft.mparams.empty();
+@@ -498,6 +507,10 @@ struct common_params {
      enum llama_attention_type    attention_type    = LLAMA_ATTENTION_TYPE_UNSPECIFIED; // attention type for embeddings
      enum llama_flash_attn_type   flash_attn_type   = LLAMA_FLASH_ATTN_TYPE_AUTO; // whether to use Flash Attention
  
@@ -53,6 +141,391 @@ index 39f855c..52f1780 100644
      struct common_params_sampling    sampling;
      struct common_params_speculative speculative;
      struct common_params_diffusion   diffusion;
+diff --git a/common/ngram-lz.cpp b/common/ngram-lz.cpp
+new file mode 100644
+index 0000000..d4be4fe
+--- /dev/null
++++ b/common/ngram-lz.cpp
+@@ -0,0 +1,166 @@
++#include "ngram-lz.h"
++
++#include <algorithm>
++
++namespace {
++constexpr uint16_t k_sizes[] = { 12, 9, 6, 4 };
++
++uint64_t make_index_key(uint16_t size, uint64_t hash) {
++    return (uint64_t(size) << 56) | (hash & 0x00FFFFFFFFFFFFFFULL);
++}
++} // namespace
++
++common_ngram_lz::common_ngram_lz(const common_ngram_lz_config & config)
++    : config(config) {
++}
++
++uint64_t common_ngram_lz::hash_key(size_t start, uint16_t size) const {
++    uint64_t h = 1469598103934665603ULL;
++    for (uint16_t i = 0; i < size; ++i) {
++        h ^= (uint64_t) (uint32_t) history[start + i];
++        h *= 1099511628211ULL;
++    }
++    return h;
++}
++
++void common_ngram_lz::add_key(size_t start, uint16_t size) {
++    const uint64_t key = make_index_key(size, hash_key(start, size));
++    auto & positions = index[key];
++    positions.push_back((uint32_t) start);
++    if (positions.size() > config.max_candidates) {
++        positions.erase(positions.begin());
++    }
++}
++
++void common_ngram_lz::append_token(llama_token token) {
++    history.push_back(token);
++    const size_t end = history.size();
++    for (uint16_t size : k_sizes) {
++        if (end >= size) {
++            add_key(end - size, size);
++        }
++    }
++}
++
++void common_ngram_lz::reset(const llama_tokens & prompt) {
++    history.clear();
++    index.clear();
++    history.reserve(prompt.size() + 64);
++    for (llama_token token : prompt) {
++        append_token(token);
++    }
++}
++
++void common_ngram_lz::begin(const llama_tokens & prompt) {
++    reset(prompt);
++}
++
++llama_tokens common_ngram_lz::draft(const llama_tokens & prompt, llama_token sampled) {
++    if (prompt.size() < history.size() ||
++            !std::equal(history.begin(), history.end(), prompt.begin())) {
++        reset(prompt);
++    } else if (prompt.size() > history.size()) {
++        for (size_t i = history.size(); i < prompt.size(); ++i) {
++            append_token(prompt[i]);
++        }
++    }
++
++    const size_t n = history.size();
++    if (n < 8) {
++        return {};
++    }
++
++    struct best_t {
++        int64_t  score = -1;
++        size_t   pos   = 0;
++        uint16_t key   = 0;
++        size_t   len   = 0;
++    } best;
++
++    for (uint16_t key : k_sizes) {
++        if (n < (size_t) key + 1) {
++            continue;
++        }
++
++        // query = last (key - 1) history tokens + sampled
++        uint64_t h = 1469598103934665603ULL;
++        for (size_t i = n - key + 1; i < n; ++i) {
++            h ^= (uint64_t) (uint32_t) history[i];
++            h *= 1099511628211ULL;
++        }
++        h ^= (uint64_t) (uint32_t) sampled;
++        h *= 1099511628211ULL;
++
++        const auto it = index.find(make_index_key(key, h));
++        if (it == index.end()) {
++            continue;
++        }
++
++        for (uint32_t pos32 : it->second) {
++            const size_t pos = pos32;
++            if (pos + key > n - 1) {
++                continue;
++            }
++
++            bool match = true;
++            for (uint16_t i = 0; i < key; ++i) {
++                const llama_token q = (i + 1 == key) ? sampled : history[n - key + 1 + i];
++                if (history[pos + i] != q) {
++                    match = false;
++                    break;
++                }
++            }
++            if (!match) {
++                continue;
++            }
++
++            size_t back = 0;
++            while (pos > back && n - key > back && history[pos - 1 - back] == history[n - key - back]) {
++                ++back;
++            }
++
++            const int64_t total = (int64_t) key + (int64_t) back;
++            if (total < config.min_match) {
++                continue;
++            }
++
++            const size_t draft_start = pos + key;
++            const size_t avail = n - draft_start;
++            if (avail < 2) {
++                continue;
++            }
++
++            // short matches are less reliable: cap the draft by the match length
++            // never exceed size_m, the framework sizes draft buffers with n_max = size_m
++            size_t cap = config.size_m;
++            if (total < 5) {
++                cap = std::min<size_t>(cap, 4);
++            } else if (total < 7) {
++                cap = std::min<size_t>(cap, 8);
++            } else if (total < 10) {
++                cap = std::min<size_t>(cap, 12);
++            }
++
++            const size_t len = std::min<size_t>(cap, avail);
++            if (len < 2) {
++                continue;
++            }
++
++            const int64_t score = total * 1000000 + (int64_t) pos;
++            if (score > best.score) {
++                best = { score, pos, key, len };
++            }
++        }
++    }
++
++    if (best.score < 0) {
++        return {};
++    }
++
++    llama_tokens out;
++    out.reserve(best.len);
++    for (size_t i = 0; i < best.len; ++i) {
++        out.push_back(history[best.pos + best.key + i]);
++    }
++    return out;
++}
+diff --git a/common/ngram-lz.h b/common/ngram-lz.h
+new file mode 100644
+index 0000000..b5f194b
+--- /dev/null
++++ b/common/ngram-lz.h
+@@ -0,0 +1,36 @@
++#pragma once
++
++#include "llama.h"
++#include "common.h"
++
++#include <cstdint>
++#include <unordered_map>
++#include <vector>
++
++struct common_ngram_lz_config {
++    uint16_t size_m         = 48; // maximum draft length
++    uint16_t min_match      = 4;  // minimum total match length
++    uint16_t max_candidates = 16; // recent positions kept per key
++};
++
++// LZ-style self-speculation: index several key lengths, find the longest suffix match.
++class common_ngram_lz {
++public:
++    explicit common_ngram_lz(const common_ngram_lz_config & config = {});
++
++    void begin(const llama_tokens & prompt);
++
++    llama_tokens draft(const llama_tokens & prompt, llama_token sampled);
++
++private:
++    void reset(const llama_tokens & prompt);
++    void append_token(llama_token token);
++    void add_key(size_t start, uint16_t size);
++    uint64_t hash_key(size_t start, uint16_t size) const;
++
++    common_ngram_lz_config config;
++    llama_tokens history;
++
++    // key -> recent start positions in history
++    std::unordered_map<uint64_t, std::vector<uint32_t>> index;
++};
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index 6fdfa4d..d5a2ebd 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -6,6 +6,7 @@
+ #include "llama.h"
+ #include "log.h"
+ #include "ngram-cache.h"
++#include "ngram-lz.h"
+ #include "ngram-map.h"
+ #include "ngram-mod.h"
+ #include "sampling.h"
+@@ -41,7 +42,8 @@ const std::map<std::string, common_speculative_type> common_speculative_type_fro
+     {"ngram-map-k",   COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K},
+     {"ngram-map-k4v", COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V},
+     {"ngram-mod",     COMMON_SPECULATIVE_TYPE_NGRAM_MOD},
+-    {"ngram-cache",   COMMON_SPECULATIVE_TYPE_NGRAM_CACHE}
++    {"ngram-cache",   COMMON_SPECULATIVE_TYPE_NGRAM_CACHE},
++    {"ngram-lz",      COMMON_SPECULATIVE_TYPE_NGRAM_LZ}
+ };
+ 
+ static std::string common_speculative_get_devices_str(const std::vector<ggml_backend_dev_t> & devices) {
+@@ -2039,6 +2041,105 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
+     }
+ };
+ 
++struct common_speculative_impl_ngram_lz : public common_speculative_impl {
++    common_params_speculative_ngram_lz params;
++
++    // per-seq state
++    std::vector<common_ngram_lz> state;
++
++    struct seq_info {
++        size_t n_draft_last = 0; // number of tokens returned by the last draft
++        int    n_low        = 0; // consecutive rounds with low acceptance
++        int    cooldown     = 0; // skip drafting for this many decode steps
++    };
++
++    std::vector<seq_info> sinfos;
++
++    common_speculative_impl_ngram_lz(
++            const common_params_speculative & spec_params,
++            uint32_t n_seq)
++        : common_speculative_impl(COMMON_SPECULATIVE_TYPE_NGRAM_LZ, n_seq, spec_params.ngram_lz.size_m)
++        , params(spec_params.ngram_lz)
++    {
++        for (uint32_t i = 0; i < n_seq; ++i) {
++            common_ngram_lz_config config;
++            config.size_m         = params.size_m;
++            config.min_match      = params.min_match;
++            config.max_candidates = params.max_candidates;
++            state.emplace_back(config);
++        }
++        sinfos.resize(n_seq);
++
++        SPC_TRC("%s", "adding speculative implementation 'ngram-lz'\n");
++        SPC_TRC("- size_m=%d, min_match=%d, max_candidates=%d, gate=%d\n",
++                params.size_m, params.min_match, params.max_candidates, (int) params.gate);
++    }
++
++    void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
++        GGML_ASSERT(seq_id < (llama_seq_id) n_seq);
++        state[seq_id].begin(prompt);
++
++        auto & sinfo = sinfos[seq_id];
++        sinfo.n_draft_last = 0;
++        sinfo.n_low        = 0;
++        sinfo.cooldown     = 0;
++    }
++
++    bool process(const llama_batch & /*batch*/) override {
++        return true;
++    }
++
++    void draft(common_speculative_draft_params_vec & dparams) override {
++        assert(dparams.size() == n_seq);
++        for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
++            auto & dp = dparams[seq_id];
++            if (!dp.drafting) {
++                continue;
++            }
++
++            auto & sinfo = sinfos[seq_id];
++
++            // a run of rejected drafts usually means the text is not repetitive:
++            // stop drafting for a while instead of paying the verification cost
++            if (params.gate && sinfo.cooldown > 0) {
++                sinfo.cooldown--;
++                dp.result->clear();
++                sinfo.n_draft_last = 0;
++                continue;
++            }
++
++            *dp.result = state[seq_id].draft(*dp.prompt, dp.id_last);
++            sinfo.n_draft_last = dp.result->size();
++        }
++    }
++
++    void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) override {
++        if (is_other) {
++            return;
++        }
++
++        GGML_ASSERT(seq_id < (llama_seq_id) sinfos.size());
++
++        auto & sinfo = sinfos[seq_id];
++        if (sinfo.n_draft_last == 0) {
++            return;
++        }
++
++        const double f_acc = (double) n_accepted / (double) sinfo.n_draft_last;
++        if (f_acc < 0.25) {
++            if (++sinfo.n_low >= 5) {
++                SPC_TRC("ngram-lz: low acceptance streak - pausing drafting for %d steps\n", 32);
++                sinfo.cooldown = 32;
++                sinfo.n_low    = 0;
++            }
++        } else {
++            sinfo.n_low = 0;
++        }
++
++        sinfo.n_draft_last = 0;
++    }
++};
++
+ struct common_speculative_impl_ngram_cache : public common_speculative_impl {
+     common_params_speculative_ngram_cache params;
+ 
+@@ -2254,6 +2355,7 @@ std::string common_speculative_type_to_str(common_speculative_type type) {
+         case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V: return "ngram-map-k4v";
+         case COMMON_SPECULATIVE_TYPE_NGRAM_MOD:     return "ngram-mod";
+         case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE:   return "ngram-cache";
++        case COMMON_SPECULATIVE_TYPE_NGRAM_LZ:      return "ngram-lz";
+         default:                                    return "unknown";
+     }
+ }
+@@ -2357,6 +2459,9 @@ int32_t common_speculative_n_max(const common_params_speculative * spec) {
+             case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE:
+                 n_max = std::max(n_max, (int32_t) 8);
+                 break;
++            case COMMON_SPECULATIVE_TYPE_NGRAM_LZ:
++                n_max = std::max(n_max, (int32_t) spec->ngram_lz.size_m);
++                break;
+             case COMMON_SPECULATIVE_TYPE_NONE:
+             case COMMON_SPECULATIVE_TYPE_COUNT:
+                 break;
+@@ -2627,10 +2732,11 @@ common_speculative * common_speculative_init(common_params_speculative & params,
+         };
+ 
+         // when adding a new type - update here the logic above
+-        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 11);
++        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 12);
+ 
+         // this list here defines the priority of the speculators
+         // the one with highest priority are listed first
++        add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_LZ);
+         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE);
+         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K);
+         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V);
+@@ -2706,6 +2812,11 @@ common_speculative * common_speculative_init(common_params_speculative & params,
+                         std::make_unique<common_speculative_impl_ngram_mod>(config.params, n_seq));
+                 break;
+             }
++            case COMMON_SPECULATIVE_TYPE_NGRAM_LZ: {
++                impls.push_back(
++                        std::make_unique<common_speculative_impl_ngram_lz>(config.params, n_seq));
++                break;
++            }
+             case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE: {
+                 auto state = create_state_ngram_cache(
+                         config, n_seq,
 diff --git a/conversion/base.py b/conversion/base.py
 index 5561481..bb00043 100644
 --- a/conversion/base.py

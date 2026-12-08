@@ -93,6 +93,8 @@ add_library(${TARGET}
     log.h
     ngram-cache.cpp
     ngram-cache.h
+    ngram-lz.cpp
+    ngram-lz.h
     ngram-map.cpp
     ngram-map.h
     ngram-mod.cpp

@@ -6,6 +6,7 @@
 #include "llama.h"
 #include "log.h"
 #include "ngram-cache.h"
+#include "ngram-lz.h"
 #include "ngram-map.h"
 #include "ngram-mod.h"
 #include "sampling.h"
@@ -41,7 +42,8 @@ const std::map<std::string, common_speculative_type> common_speculative_type_fro
     {"ngram-map-k",   COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K},
     {"ngram-map-k4v", COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V},
     {"ngram-mod",     COMMON_SPECULATIVE_TYPE_NGRAM_MOD},
-    {"ngram-cache",   COMMON_SPECULATIVE_TYPE_NGRAM_CACHE}
+    {"ngram-cache",   COMMON_SPECULATIVE_TYPE_NGRAM_CACHE},
+    {"ngram-lz",      COMMON_SPECULATIVE_TYPE_NGRAM_LZ}
 };
 
 static std::string common_speculative_get_devices_str(const std::vector<ggml_backend_dev_t> & devices) {
@@ -2039,6 +2041,105 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
     }
 };
 
+struct common_speculative_impl_ngram_lz : public common_speculative_impl {
+    common_params_speculative_ngram_lz params;
+
+    // per-seq state
+    std::vector<common_ngram_lz> state;
+
+    struct seq_info {
+        size_t n_draft_last = 0; // number of tokens returned by the last draft
+        int    n_low        = 0; // consecutive rounds with low acceptance
+        int    cooldown     = 0; // skip drafting for this many decode steps
+    };
+
+    std::vector<seq_info> sinfos;
+
+    common_speculative_impl_ngram_lz(
+            const common_params_speculative & spec_params,
+            uint32_t n_seq)
+        : common_speculative_impl(COMMON_SPECULATIVE_TYPE_NGRAM_LZ, n_seq, spec_params.ngram_lz.size_m)
+        , params(spec_params.ngram_lz)
+    {
+        for (uint32_t i = 0; i < n_seq; ++i) {
+            common_ngram_lz_config config;
+            config.size_m         = params.size_m;
+            config.min_match      = params.min_match;
+            config.max_candidates = params.max_candidates;
+            state.emplace_back(config);
+        }
+        sinfos.resize(n_seq);
+
+        SPC_TRC("%s", "adding speculative implementation 'ngram-lz'\n");
+        SPC_TRC("- size_m=%d, min_match=%d, max_candidates=%d, gate=%d\n",
+                params.size_m, params.min_match, params.max_candidates, (int) params.gate);
+    }
+
+    void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
+        GGML_ASSERT(seq_id < (llama_seq_id) n_seq);
+        state[seq_id].begin(prompt);
+
+        auto & sinfo = sinfos[seq_id];
+        sinfo.n_draft_last = 0;
+        sinfo.n_low        = 0;
+        sinfo.cooldown     = 0;
+    }
+
+    bool process(const llama_batch & /*batch*/) override {
+        return true;
+    }
+
+    void draft(common_speculative_draft_params_vec & dparams) override {
+        assert(dparams.size() == n_seq);
+        for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+            auto & dp = dparams[seq_id];
+            if (!dp.drafting) {
+                continue;
+            }
+
+            auto & sinfo = sinfos[seq_id];
+
+            // a run of rejected drafts usually means the text is not repetitive:
+            // stop drafting for a while instead of paying the verification cost
+            if (params.gate && sinfo.cooldown > 0) {
+                sinfo.cooldown--;
+                dp.result->clear();
+                sinfo.n_draft_last = 0;
+                continue;
+            }
+
+            *dp.result = state[seq_id].draft(*dp.prompt, dp.id_last);
+            sinfo.n_draft_last = dp.result->size();
+        }
+    }
+
+    void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) override {
+        if (is_other) {
+            return;
+        }
+
+        GGML_ASSERT(seq_id < (llama_seq_id) sinfos.size());
+
+        auto & sinfo = sinfos[seq_id];
+        if (sinfo.n_draft_last == 0) {
+            return;
+        }
+
+        const double f_acc = (double) n_accepted / (double) sinfo.n_draft_last;
+        if (f_acc < 0.25) {
+            if (++sinfo.n_low >= 5) {
+                SPC_TRC("ngram-lz: low acceptance streak - pausing drafting for %d steps\n", 32);
+                sinfo.cooldown = 32;
+                sinfo.n_low    = 0;
+            }
+        } else {
+            sinfo.n_low = 0;
+        }
+
+        sinfo.n_draft_last = 0;
+    }
+};
+
 struct common_speculative_impl_ngram_cache : public common_speculative_impl {
     common_params_speculative_ngram_cache params;
 
@@ -2254,6 +2355,7 @@ std::string common_speculative_type_to_str(common_speculative_type type) {
         case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V: return "ngram-map-k4v";
         case COMMON_SPECULATIVE_TYPE_NGRAM_MOD:     return "ngram-mod";
         case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE:   return "ngram-cache";
+        case COMMON_SPECULATIVE_TYPE_NGRAM_LZ:      return "ngram-lz";
         default:                                    return "unknown";
     }
 }
@@ -2356,6 +2458,9 @@ int32_t common_speculative_n_max(const common_params_speculative * spec) {
                 break;
             case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE:
                 n_max = std::max(n_max, (int32_t) 8);
+                break;
+            case COMMON_SPECULATIVE_TYPE_NGRAM_LZ:
+                n_max = std::max(n_max, (int32_t) spec->ngram_lz.size_m);
                 break;
             case COMMON_SPECULATIVE_TYPE_NONE:
             case COMMON_SPECULATIVE_TYPE_COUNT:
@@ -2627,10 +2732,11 @@ common_speculative * common_speculative_init(common_params_speculative & params,
         };
 
         // when adding a new type - update here the logic above
-        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 11);
+        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 12);
 
         // this list here defines the priority of the speculators
         // the one with highest priority are listed first
+        add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_LZ);
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE);
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K);
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V);
@@ -2704,6 +2810,11 @@ common_speculative * common_speculative_init(common_params_speculative & params,
             case COMMON_SPECULATIVE_TYPE_NGRAM_MOD: {
                 impls.push_back(
                         std::make_unique<common_speculative_impl_ngram_mod>(config.params, n_seq));
+                break;
+            }
+            case COMMON_SPECULATIVE_TYPE_NGRAM_LZ: {
+                impls.push_back(
+                        std::make_unique<common_speculative_impl_ngram_lz>(config.params, n_seq));
                 break;
             }
             case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE: {

@@ -4299,6 +4299,44 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 
     add_opt(common_arg(
+        {"--spec-ngram-lz-size-m"}, "N",
+        string_format("maximum draft length for ngram-lz speculative decoding (default: %d)", params.speculative.ngram_lz.size_m),
+        [](common_params & params, int value) {
+            if (value < 1 || value > 1024) {
+                throw std::invalid_argument("ngram-lz size M must be between 1 and 1024 inclusive");
+            }
+            params.speculative.ngram_lz.size_m = value;
+        }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    add_opt(common_arg(
+        {"--spec-ngram-lz-min-match"}, "N",
+        string_format("minimum total match length for ngram-lz speculative decoding (default: %d)", params.speculative.ngram_lz.min_match),
+        [](common_params & params, int value) {
+            if (value < 2 || value > 64) {
+                throw std::invalid_argument("ngram-lz min match must be between 2 and 64 inclusive");
+            }
+            params.speculative.ngram_lz.min_match = value;
+        }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    add_opt(common_arg(
+        {"--spec-ngram-lz-max-candidates"}, "N",
+        string_format("recent candidate positions kept per key for ngram-lz (default: %d)", params.speculative.ngram_lz.max_candidates),
+        [](common_params & params, int value) {
+            if (value < 1 || value > 256) {
+                throw std::invalid_argument("ngram-lz max candidates must be between 1 and 256 inclusive");
+            }
+            params.speculative.ngram_lz.max_candidates = value;
+        }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    add_opt(common_arg(
+        {"--spec-ngram-lz-gate"}, "<0|1>",
+        string_format("pause ngram-lz drafting after repeated low acceptance (default: %d)", (int) params.speculative.ngram_lz.gate),
+        [](common_params & params, int value) {
+            params.speculative.ngram_lz.gate = value != 0;
+        }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+
+    add_opt(common_arg(
         {"--spec-ngram-simple-size-n"}, "N",
         string_format("ngram size N for ngram-simple speculative decoding, length of lookup n-gram (default: %d)", params.speculative.ngram_simple.size_n),
         [](common_params & params, int value) {

@@ -4,8 +4,8 @@
 #   bash scripts/verify-tree.sh
 #
 # 三项检查，任意一项不过就退出码 1：
-#   A. 与上游基线不同的文件，恰好是 patch 里那 20 个（不多不少）
-#   B. 这 20 个文件的 blob 哈希 == patch 里写的后像哈希
+#   A. 与上游基线不同的文件（含 patch 新增的文件），恰好是 patch 里声明的那些（不多不少）
+#   B. 这些文件的 blob 哈希 == patch 里写的后像哈希
 #   C. 基线里有、我们没有的，只允许是 docs/ 与 models/（这两个目录是故意不跟的）
 #
 # 判据用 blob 哈希而不是 diff，是为了绕开行尾：这台机器系统级
@@ -29,7 +29,7 @@ git -C "$WORK" fetch -q --depth=1 --filter=blob:none \
     https://github.com/ggml-org/llama.cpp "$BASE"
 git -C "$WORK" ls-tree -r FETCH_HEAD | awk '{print $4"\t"$3}' | sort > "$WORK/base.txt"
 
-echo "=== 取 patch 声明的 20 个后像"
+echo "=== 取 patch 声明的后像"
 awk '/^diff --git/{f=substr($3,3)} /^index /{h=$2; i=index(h,".."); print f"\t"substr(h,i+2)}' \
     "$PATCH" | sort > "$WORK/post.txt"
 
@@ -37,8 +37,8 @@ echo "=== 取本仓库索引里的 blob"
 git -C "$HERE" ls-files -s llama.cpp |
     awk '{p=$4; sub(/^llama.cpp\//,"",p); print p"\t"$2}' | sort > "$WORK/ours.txt"
 
-join -t$'\t' "$WORK/base.txt" "$WORK/ours.txt" |
-    awk -F'\t' '$2!=$3{print $1}' | sort > "$WORK/changed.txt"
+awk -F'\t' 'NR==FNR{base[$1]=$2; next} { if (!($1 in base) || base[$1]!=$2) print $1 }' \
+    "$WORK/base.txt" "$WORK/ours.txt" | sort > "$WORK/changed.txt"
 
 fail=0
 
@@ -58,7 +58,7 @@ else
     fail=1
 fi
 
-echo "--- B. 这 20 个是否等于 patch 后像 ---"
+echo "--- B. 这些文件是否等于 patch 后像 ---"
 bad=$(awk -F'\t' 'NR==FNR{post[$1]=$2; next} ($1 in post) && substr($2,1,length(post[$1]))!=post[$1]{print $1}' \
         "$WORK/post.txt" "$WORK/ours.txt")
 if [ -z "$bad" ]; then

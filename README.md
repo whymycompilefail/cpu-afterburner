@@ -69,6 +69,7 @@ bash scripts/verify-tree.sh
 | 量化 V 的 legacy attention | 新算子 `GGML_OP_MUL_MAT_TQ` | [legacy-quant-v-op](specs/legacy-quant-v-op.md) |
 | TTS 图按真实帧数构建 | 尾窗不再为 padding 付算力 | [tts-gen-wav-window](specs/tts-gen-wav-window.md) |
 | TTS 常驻循环 + 控制行 | 去掉每次调用的启动税 | [tts-resident-loop-and-control](specs/tts-resident-loop-and-control.md) |
+| **ngram-lz 自投机解码** | 重复型负载 decode **+20%~30%**，无需 draft 模型 | [ngram-lz](specs/ngram-lz.md) |
 
 这里没有一项是"换个更快的库"或者"用更好的量化"。每一项都是**测量指出来之后才动的**，
 而且每项都留下了可以被别人重跑的对照。

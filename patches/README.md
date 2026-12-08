@@ -1,12 +1,12 @@
 # patch 说明
 
 ```
-cpu-afterburner.patch     20 files changed, 1428 insertions(+), 194 deletions(-)   112 KB
+cpu-afterburner.patch     24 files changed, 1792 insertions(+), 196 deletions(-)   127 KB
 ```
 
 > 2026-11-18 起，**源码已随仓库分发**（`llama.cpp/`，3,453 文件）。这份 patch 现在是
 > 两件事：改动记录（review 用）+ 换上游版本时的重放工具。想确认那棵树没被私自改过，
-> 跑 `scripts/verify-tree.sh`，它会要求「与基线不同的文件恰好是这 20 个」。
+> 跑 `scripts/verify-tree.sh`，它会要求「与基线不同的文件恰好是 patch 里声明的那些」。
 > 下面"怎么自己验基线"那节仍然有用——它是那个脚本的原理，也是换新上游版本时的做法。
 
 ## 基线
@@ -156,6 +156,20 @@ spec：`specs/tts-resident-loop-and-control.md`
 |---|---|
 | `conversion/base.py` | `+5` 补一个 deepseek-coder-1.3b-base 的 tokenizer 哈希（与 6.7b 同构但 vocab 32000，哈希不同，上游列表没登记） |
 
+### I. ngram-lz 自投机解码
+
+| 文件 | 改动 |
+|---|---|
+| `common/ngram-lz.h`、`common/ngram-lz.cpp` | 新增：4/6/9/12 阶后缀索引、最长后向匹配、按匹配长度分级限长、低接受率门控 |
+| `common/common.h`、`common/arg.cpp` | 新类型 `COMMON_SPECULATIVE_TYPE_NGRAM_LZ` 与 4 个命令行参数 |
+| `common/speculative.cpp` | `common_speculative_impl_ngram_lz`、注册与优先级、`n_max` |
+| `common/CMakeLists.txt` | 加入新源文件 |
+
+spec：`specs/ngram-lz.md`
+
+不依赖 draft 模型。混合 6 题上比 `ngram-simple` 高约 3.6 个百分点（+18.0% → +22.3%），
+代码 prompt 从 −2.4% 变为 +9%~+15%。运行时开关：`--spec-type ngram-lz`。
+
 ## 活跃开关一览
 
 | 开关 | 类型 | 作用 |
@@ -165,6 +179,11 @@ spec：`specs/tts-resident-loop-and-control.md`
 | `LLAMA_FA_GQA=0` | 运行期 | 关掉 Spec 02 的 GQA 重排 |
 | `-fakv N` | 运行期 | Spec 01 的 FA / legacy 分界（0 = 一直 FA） |
 | `GGML_OPPROF=1` / `=2` | 运行期 | 打 per-op 表 / 单图逐节点 trace |
+| `--spec-type ngram-lz` | 运行期 | 启用 ngram-lz 自投机（无需 draft 模型） |
+| `--spec-ngram-lz-size-m N` | 运行期 | draft 最大长度，默认 48 |
+| `--spec-ngram-lz-min-match N` | 运行期 | 最小总匹配长度，默认 4 |
+| `--spec-ngram-lz-max-candidates N` | 运行期 | 每个 key 的候选位置数，默认 16 |
+| `--spec-ngram-lz-gate 0\|1` | 运行期 | 低接受率自动暂停，默认 1 |
 
 ⚠️ `MMID_DYNAMIC` **必须是编译期宏**：把同一段 stock 循环原样包进运行期 `if`（else 为空）
 就掉 26%（19.26 → 14.32 tok/s）。`gemv<>` 是巨型模板，MSVC 一旦见它落在分支内就不再生成
