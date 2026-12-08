@@ -13,8 +13,8 @@
 **一棵 clone 下来就能编译的源码树，外加一份"我们到底改了什么"的 patch。**
 
 ```
-llama.cpp/                     3,450 文件 —— 上游 e351231 + 本 patch 的结果
-patches/cpu-afterburner.patch  20 files, +1428 / -194,  112 KB —— 改动本身
+llama.cpp/                     3,455 文件 —— 上游 e351231 + 本 patch 的结果
+patches/cpu-afterburner.patch  24 files, +1792 / -196,  127 KB —— 改动本身
 scripts/setup.sh               cmake 配置 + 编译（不联网、不打 patch）
 scripts/verify-tree.sh         校验这棵树 = 基线 + patch，逐字节
 ```
@@ -23,8 +23,8 @@ scripts/verify-tree.sh         校验这棵树 = 基线 + patch，逐字节
 
 **为什么源码进仓库了**：先前只发 patch，代价是别人必须先弄到那个精确的上游 commit。
 而 README 里那个 hash 曾是错的（一个不存在的 commit），陌生人照着做只会 404；
-退一步"找个日期最接近的"，20 个文件里 17 个已被上游改过，`git apply` 只报 2 个失败、
-其余静默错位。**可运行性不该依赖一个外部 commit 恰好还在。** 所以现在源码随仓库走，
+退一步"找个日期最接近的"，当时 patch 里的 20 个文件有 17 个已被上游改过，
+`git apply` 只报 2 个失败、其余静默错位。**可运行性不该依赖一个外部 commit 恰好还在。** 所以现在源码随仓库走，
 patch 保留为可读的改动记录，`verify-tree.sh` 负责证明两者仍等价。
 
 ## 快速开始
@@ -53,7 +53,7 @@ bash scripts/verify-tree.sh
 ```
 
 它会去上游取 `e351231` 的树（只取 tree，不下载文件内容），然后按 blob 哈希比对，
-要求「与基线不同的文件恰好是 patch 里那 20 个」。这个脚本存在的意义是防止
+要求「与基线不同的文件恰好是 patch 里那 24 个」。这个脚本存在的意义是防止
 **源码副本静默腐化**——这正是当初不敢把源码放进仓库的理由，现在用一条命令解决。
 
 ---
@@ -69,10 +69,11 @@ bash scripts/verify-tree.sh
 | 量化 V 的 legacy attention | 新算子 `GGML_OP_MUL_MAT_TQ` | [legacy-quant-v-op](specs/legacy-quant-v-op.md) |
 | TTS 图按真实帧数构建 | 尾窗不再为 padding 付算力 | [tts-gen-wav-window](specs/tts-gen-wav-window.md) |
 | TTS 常驻循环 + 控制行 | 去掉每次调用的启动税 | [tts-resident-loop-and-control](specs/tts-resident-loop-and-control.md) |
-| **ngram-lz 自投机解码** | 重复型负载 decode **+20%~30%**，无需 draft 模型 | [ngram-lz](specs/ngram-lz.md) |
+| **ngram-lz 自投机解码** | 重复型负载 decode **+5%~30%**（随接受率），无需 draft 模型 | [ngram-lz](specs/ngram-lz.md) |
 
 这里没有一项是"换个更快的库"或者"用更好的量化"。每一项都是**测量指出来之后才动的**，
-而且每项都留下了可以被别人重跑的对照。
+而且每项都留下了可以被别人重跑的对照：测量条件写在对应 spec 里，
+跨模型（2B ~ 56B）的原始速度与相对收益见 [docs/cpu-model-benchmarks.md](docs/cpu-model-benchmarks.md)。
 
 ---
 
@@ -159,5 +160,5 @@ profiler 给出的证据：`MUL_MAT_ID` 的 `max/mean = 1.173`（关键路径白
 ## License
 
 MIT。`llama.cpp/` 是上游 llama.cpp 的副本（同为 MIT，见 `llama.cpp/LICENSE`），
-我们的改动是 `patches/cpu-afterburner.patch` 里那 20 个文件。
+我们的改动是 `patches/cpu-afterburner.patch` 里那 24 个文件。
 移植部分（profiler）来自 smolmaxxing（同为 MIT），已在对应 spec 中标注。
