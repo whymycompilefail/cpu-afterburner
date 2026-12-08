@@ -2,6 +2,9 @@
 
 > ⚠️ 这里的数字来自**不同模型**（gpt-oss-20b-MXFP4 / Qwen3.5-2B Q4_K_M 等）、
 > **不同批次**。跨行比较是无效的。每张表内部才可比。
+>
+> 多模型横评（2B ~ 56B，含 ngram-lz 相对收益）见
+> [cpu-model-benchmarks.md](cpu-model-benchmarks.md)。
 
 ---
 
