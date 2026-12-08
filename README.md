@@ -43,8 +43,22 @@ BUILD=/d/shared-llama-build bash scripts/setup.sh
 
 **不联网，不打 patch**——源码就在 `llama.cpp/` 里。
 
-Windows 上必须在 MSVC 环境里跑（`INCLUDE` / `LIB` 要有值），否则会挂在
+Windows 上需要 VS 工具链环境：在「x64 Native Tools Command Prompt for VS」里跑，
+或先 `call "…\VC\Auxiliary\Build\vcvars64.bat"`。`INCLUDE` / `LIB` 为空时会挂在
 `fatal error C1083: 无法打开 stdbool.h`——那个报错看起来像源码问题，其实是环境变量没设。
+
+**编译器优先用 clang**，`scripts/setup.sh` 会自动检测（PATH 或默认安装目录
+`C:\Program Files\LLVM`）。同一份源码、同一台机器
+（Xeon E5-2673 v3，`GGML_NATIVE=ON`）实测，MSVC 的 `/O2` 不做 FMA 收缩，GEMM 明显吃亏：
+
+| 项目 | clang | MSVC | 差异 |
+|---|---|---|---|
+| Q4_K_M prefill pp512 @t24 | 75.68 t/s | 66.75 t/s | **+13.4%** |
+| Q8_0 prefill pp512 @t24 | 60.83 t/s | 57.28 t/s | **+6.2%** |
+| decode tg128 | 12.29 t/s | 12.13 t/s | +1.3% |
+
+decode 是内存带宽瓶颈，两家编译器基本打平；瓶颈在 GEMM 的 prefill 才拉开差距。
+想强制指定编译器：`CC=… CXX=… bash scripts/setup.sh`。
 
 想确认这棵树没被动过手脚（例如有人往 `llama.cpp/` 里塞了没记录的改动）：
 
