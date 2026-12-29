@@ -19,6 +19,8 @@
 > | Nanbeige4.3-3B-Q4_K_M | tg128 @t16 ABBA 平均 | 10.34 t/s | **13.51 t/s** | **+30.7%** |
 > | Nanbeige4.3-3B-Q4_K_M | pp512 @t16 | 96.03 t/s | **97.66 t/s** | +1.7% |
 > | Qwen3.5-2B-Q4_K_M | tg128 @t16 冷态（交错测量平均） | 35.97 t/s | **43.05 t/s** | **+19.7%** |
+> | MiniCPM5-15B-A2.5B-Q4_K_M | tg128 @t16（3D MoE 修复后） | 22.86 t/s | **29.67 t/s** | **+29.8%** |
+> | MiniCPM5-15B-A2.5B-Q4_K_M | pp512 @t16 | 137.15 t/s | **159.42 t/s** | **+16.2%** |
 >
 > Qwen 官方手动加 `--repack 0` 也能到 43.34 t/s，但会牺牲 prefill repack；
 > afterburner 让默认行为同时保留 repack prefill 和原布局 decode。本机 Qwen 连续压测

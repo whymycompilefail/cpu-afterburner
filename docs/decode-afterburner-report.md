@@ -1,4 +1,4 @@
-# CPU decode 魔改结果：Nanbeige 3B Q4 与 Qwen3.5 2B Q4
+# CPU decode 魔改结果：Nanbeige 3B Q4、Qwen3.5 2B Q4 与 MiniCPM5-15B Q4
 
 实施日期：2026-12-29。设计假设和淘汰标准先写在
 [decode-afterburner-plan.md](decode-afterburner-plan.md)，本文只记录落地代码、实测结果和边界。
@@ -12,6 +12,9 @@
 | Nanbeige4.3-3B-Q4_K_M `pp512` @ t=16 | 96.03 t/s | **97.66 t/s** | **+1.7%**（不退化） |
 | Qwen3.5-2B-Q4_K_M `tg128` @ t=16（冷却后） | 35.97 t/s | **43.05 t/s** | **+19.7%**，高于 40 目标 |
 | Qwen3.5-2B-Q4_K_M `tg128` @ t=16，官方 `--repack 0` | 43.34 t/s | 43.05 t/s | **约持平（-0.7%）** |
+| MiniCPM5-15B-A2.5B-Q4_K_M `tg128` @ t=16 | 22.86 t/s | **29.67 t/s** | **+29.8%**（3D MoE 修复后） |
+| MiniCPM5-15B-A2.5B-Q4_K_M `tg128` @ t=16，官方 `--repack 0` | 28.60 t/s | 29.67 t/s | **+3.7%** |
+| MiniCPM5-15B-A2.5B-Q4_K_M `pp512` @ t=16 | 137.15 t/s | **159.42 t/s** | **+16.2%** |
 
 > `b13762` 的 commit 是 `5b90097e9`。本机 `D:\llama-official\bin` 中的官方
 > Windows CPU x64 预编译版即这一版。上面的“官方默认”和 afterburner 均用同一模型、同一线程数、
@@ -192,6 +195,55 @@ logits 与关闭快路径逐字节相同，因此保留。开关 `GGML_GDN_FAST=
 可能让贪心 token 在极少数位置与“全 repack”官方不同（这与投机解码批量验证带来的分叉同类）。
 它是数值顺序差，不是输出错误；如要求与官方逐 token 一样，可用 `--no-repack` 路径做文本对照。
 
+## 6-A. MiniCPM5-15B-A2.5B Q4 的 3D MoE 修复（用户实测后追加）
+
+用户提供的 `D:\models\MiniCPM5-234f995实测.md` 指出：默认双布局跑 MiniCPM5-15B-A2.5B
+Q4 时在 `save_original()` 的 `GGML_ASSERT(size == rows * row_bytes)` 崩溃。已复现，
+根因和修复如下。
+
+### 根因
+
+- `save_original()` 原来只按 `rows = tensor->ne[1]` 计算行数，只适用于 2D。MiniCPM5 的
+  Q4_K 专家权重是 3D `{512, 2048, 160}`（160 个专家），`size` 必然包含 `ne[2]`；
+  `rows = ne[1]` 的断言必然失败。
+- 改成 `rows = ggml_nrows(tensor)` 后不再崩溃，但只修这一处还不够：`MUL_MAT_ID` 的
+  MoE 路径原本不经过双布局的 `MUL_MAT` decode 分支，会继续走 repacked GEMV。
+- 进一步看 MiniCPM5 的 MoE 形状：`MUL_MAT_ID` 的 `src1` 是 `(512,16,1,1)`，`ids` 是
+  `(16,1,1,1)`；`src1` 有 **16 路输入**，不是单行。原快路径只接受 `src1->ne[1] == 1`，
+  所以每 token 仍有 14 次 q4_K `MUL_MAT_ID` 退回 repack，既解释性能没有完全吃满，
+  也解释 logits 与 `--no-repack` 不一致。
+
+### 修复（`repack.cpp`）
+
+1. `save_original()` 用 `ggml_nrows(tensor)`（含 `ne[1]*ne[2]*ne[3]`），按连续的 Q4_K 行复制；
+   3D 张量按 `[expert][output_row]` 顺序保存。
+2. `q4_K_8x8_dual_traits::compute_forward` 增加 `MUL_MAT_ID` 分支：
+   - 仅单 token decode（`src1->ne[2]==src1->ne[3]==1`，`ids->ne[1..3]==1`，F32、I32 ids）；
+   - 支持 `src1->ne[1]` 任意路数（Qwen3.5 是 1，MiniCPM5 是 16）；把所有 `ne11` 行
+     输入量化为 Q8_K，第 `slot` 个专家槽用 `slot % ne11` 的 Q8_K 行；
+   - 按 `(expert, output_row)` 块动态领活，每行仍调用标准 `ggml_vec_dot_q4_K_q8_K`；
+   - `expert == -1` 的槽把对应输出清零；可选 `GGML_Q4K_DUAL_MMID=0` 关闭该分支。
+
+profile（`GGML_OPPROF=1`，修复后 `-n 4`）确认 **`MUL_MAT_ID calls: generic=52 repack=0`**：
+q4_K 的 MoE 调用已全部走原布局；`generic=52` 是 q6_K 的原有 generic 路径。
+
+### MiniCPM5 结果与正确性
+
+测量命令同上（`-t 16 -r 3`，官方 b13762 与 afterburner 同批）：
+
+| 版本/口径 | tg128 @t16 | 相对官方默认 |
+|---|---:|---:|
+| 官方默认 | 22.86 t/s | — |
+| afterburner 默认（双布局 + MoE 快路径） | **29.60 / 29.73，平均 29.67 t/s** | **+29.8%** |
+| 官方 `--repack 0` | 28.60 t/s | +25.1% |
+| afterburner `pp512`（官方 137.15） | **159.42 t/s** | **+16.2%** |
+
+正确性：`llama-perplexity -c 128 -b 1 -ub 1 --chunks 1 --save-all-logits`，默认双布局与
+`--no-repack` 的 logits 文件均为 16,451,596 B，SHA256 完全相同
+（`978886cdd451e84e57bf643c...`）；两端最终 PPL 都是 **7.1170 ± 2.56395**。
+修复前默认构建会崩；只修 `save_original`、未支持 16 路 `src1` 时 PPL 为 7.2873（与
+7.1170 不同），说明当初的 logits 不一致确实来自退回 repack 的 14 次调用，而不是数值舍入。
+
 ## 7. 被淘汰的路线（按实测记录）
 
 | 路线 | 结果 | 处理 |
@@ -252,6 +304,7 @@ llama-perplexity.exe -m <模型> -f docs\bench\ppl-input.txt -c 128 -b 1 -ub 1 -
 | `GGML_MM_CHUNKS` | 16 | repack 路径每线程动态块数 |
 | `GGML_GDN_FAST` | 1 | 0 = 关闭 GDN 行块并行 |
 | `GGML_GDN_CHUNK` | 16 | GDN 每次领多少状态行 |
+| `GGML_Q4K_DUAL_MMID` | 1 | 0 = 关闭 MoE `MUL_MAT_ID` 的双布局快路径 |
 
 本轮源码改动只有 `llama.cpp/ggml/src/ggml-cpu/repack.cpp` 和
 `llama.cpp/ggml/src/ggml-cpu/ops.cpp`（以及更新后的 patch 记录）。

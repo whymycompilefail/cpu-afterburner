@@ -1628,7 +1628,7 @@ index 22017df..59609cf 100644
  void ggml_compute_forward_add_rel_pos(const struct ggml_compute_params * params, struct ggml_tensor * dst);
  void ggml_compute_forward_rwkv_wkv6(const struct ggml_compute_params * params, struct ggml_tensor * dst);
 diff --git a/ggml/src/ggml-cpu/repack.cpp b/ggml/src/ggml-cpu/repack.cpp
-index 6624398..c41e1a9 100644
+index 6624398..0d52752 100644
 --- a/ggml/src/ggml-cpu/repack.cpp
 +++ b/ggml/src/ggml-cpu/repack.cpp
 @@ -15,8 +15,27 @@
@@ -1867,7 +1867,7 @@ index 6624398..c41e1a9 100644
  #undef MMID_MATRIX_ROW
      }
  
-@@ -4924,8 +5052,111 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4924,8 +5052,195 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
      }
  };
  
@@ -1936,10 +1936,80 @@ index 6624398..c41e1a9 100644
 +        }
 +    }
 +
++    void forward_mul_mat_id_original(ggml_compute_params * params, ggml_tensor * op) {
++        const ggml_tensor * src0 = op->src[0];
++        const ggml_tensor * src1 = op->src[1];
++        const ggml_tensor * ids  = op->src[2];
++        ggml_tensor *       dst  = op;
++
++        const int ith = params->ith;
++        const int nth = params->nth;
++        const int64_t ne00 = src0->ne[0];
++        const int64_t ne01 = src0->ne[1];
++        const int64_t n_ids = ids->ne[0];
++        const int64_t ne11 = src1->ne[1];
++
++        GGML_ASSERT(src1->type == GGML_TYPE_F32);
++        GGML_ASSERT(src1->ne[0] == ne00);
++        GGML_ASSERT(ne11 >= 1 && src1->ne[2] == 1 && src1->ne[3] == 1);
++        GGML_ASSERT(n_ids % ne11 == 0);
++        GGML_ASSERT(ids->type == GGML_TYPE_I32);
++        GGML_ASSERT(ids->ne[1] == 1 && ids->ne[2] == 1 && ids->ne[3] == 1);
++        GGML_ASSERT(src0->ne[2] >= 1 && src0->ne[3] == 1);
++        GGML_ASSERT(dst->type == GGML_TYPE_F32);
++        GGML_ASSERT(ne00 % QK_K == 0);
++        GGML_ASSERT(original_aligned != nullptr);
++
++        const size_t row_size_q8 = sizeof(block_q8_K) * (ne00 / QK_K);
++        GGML_ASSERT(params->wsize >= row_size_q8 * ne11);
++
++        const auto from_float = ggml_get_type_traits_cpu(GGML_TYPE_Q8_K)->from_float;
++        for (int64_t r = ith; r < ne11; r += nth) {
++            from_float((const float *) ((const char *) src1->data + r * src1->nb[1]),
++                       (char *) params->wdata + r * row_size_q8, ne00);
++        }
++
++        static const int64_t chunk_size = ggml_repack_env_int("GGML_Q4K_DUAL_CHUNK", 16);
++        const int64_t n_chunks = (ne01 + chunk_size - 1) / chunk_size;
++        const int64_t n_units  = n_ids * n_chunks;
++
++        if (ith == 0) {
++            ggml_threadpool_chunk_set(params->threadpool, nth);
++        }
++        ggml_barrier(params->threadpool);
++
++        int64_t unit = ith;
++        while (unit < n_units) {
++            const int64_t slot = unit / n_chunks;
++            const int64_t ci   = unit - slot * n_chunks;
++            const int32_t expert = *(const int32_t *) ((const char *) ids->data + slot * ids->nb[0]);
++            float * out = (float *) ((char *) dst->data + slot * dst->nb[1]);
++
++            if (expert < 0) {
++                if (ci == 0) {
++                    std::memset(out, 0, ne01 * sizeof(float));
++                }
++            } else {
++                GGML_ASSERT(expert < src0->ne[2]);
++                const int64_t row0 = ci * chunk_size;
++                const int64_t row1 = MIN(row0 + chunk_size, ne01);
++                const uint8_t * weight = original_aligned + (size_t) expert * ne01 * original_row_stride;
++                const char * q8 = (const char *) params->wdata + (slot % ne11) * row_size_q8;
++                for (int64_t row = row0; row < row1; ++row) {
++                    ggml_vec_dot_q4_K_q8_K(ne00, out + row, 0,
++                                           weight + row * original_row_stride, 0,
++                                           q8, 0, 1);
++                }
++            }
++
++            unit = ggml_threadpool_chunk_add(params->threadpool, 1);
++        }
++    }
++
 +  public:
 +    void save_original(const ggml_tensor * tensor, const void * data, size_t size) {
 +        const size_t row_bytes = ggml_row_size(tensor->type, tensor->ne[0]);
-+        const size_t rows      = tensor->ne[1];
++        const size_t rows      = ggml_nrows(tensor);
 +        GGML_ASSERT(size == rows * row_bytes);
 +
 +        original_row_stride = GGML_PAD(row_bytes, 64);
@@ -1962,6 +2032,20 @@ index 6624398..c41e1a9 100644
 +            forward_mul_mat_original(params, op);
 +            return true;
 +        }
++        static const bool dual_mmid = ggml_repack_env_int("GGML_Q4K_DUAL_MMID", 1) != 0;
++        if (op->op == GGML_OP_MUL_MAT_ID &&
++            dual_mmid &&
++            original_aligned != nullptr &&
++            op->src[1]->type == GGML_TYPE_F32 &&
++            op->src[1]->ne[1] >= 1 && op->src[1]->ne[2] == 1 && op->src[1]->ne[3] == 1 &&
++            op->src[2]->type == GGML_TYPE_I32 &&
++            op->src[2]->ne[1] == 1 && op->src[2]->ne[2] == 1 && op->src[2]->ne[3] == 1 &&
++            op->src[2]->ne[0] % op->src[1]->ne[1] == 0 &&
++            op->src[0]->ne[2] >= 1 && op->src[0]->ne[3] == 1 &&
++            op->type == GGML_TYPE_F32) {
++            forward_mul_mat_id_original(params, op);
++            return true;
++        }
 +        return tensor_traits<block_q4_K, 8, 8, GGML_TYPE_Q8_K>::compute_forward(params, op);
 +    }
 +};
@@ -1979,7 +2063,7 @@ index 6624398..c41e1a9 100644
  static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(const struct ggml_tensor * cur) {
      // instance for Q1_0
      static const ggml::cpu::repack::tensor_traits<block_q1_0, 4, 4, GGML_TYPE_Q8_0> q1_0_4x4_q8_0;
-@@ -5019,12 +5250,20 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
+@@ -5019,12 +5334,20 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
      } else if (cur->type == GGML_TYPE_Q4_K) {
          if (ggml_cpu_has_avx2()) {
              if (cur->ne[1] % 8 == 0) {
@@ -2000,7 +2084,7 @@ index 6624398..c41e1a9 100644
              }
          }
          if (ggml_cpu_has_neon() && ggml_cpu_has_dotprod()) {
-@@ -5163,7 +5402,17 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
+@@ -5163,7 +5486,17 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
  }
  
  static enum ggml_status ggml_backend_cpu_repack_buffer_init_tensor(ggml_backend_buffer_t buffer, struct ggml_tensor * tensor) {
@@ -2019,7 +2103,7 @@ index 6624398..c41e1a9 100644
  
      GGML_UNUSED(buffer);
      return GGML_STATUS_SUCCESS;
-@@ -5178,6 +5427,11 @@ static void ggml_backend_cpu_repack_buffer_set_tensor(ggml_backend_buffer_t buff
+@@ -5178,6 +5511,11 @@ static void ggml_backend_cpu_repack_buffer_set_tensor(ggml_backend_buffer_t buff
      auto OK            = tensor_traits->repack(tensor, data, size);
  
      GGML_ASSERT(OK == 0);

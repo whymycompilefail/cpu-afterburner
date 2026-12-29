@@ -14,7 +14,7 @@
 
 ```
 llama.cpp/                     5,185 文件 —— 上游 4ce0974 + 本 patch 的结果
-patches/cpu-afterburner.patch  27 files, +2004 / -158,  136 KB —— 改动本身
+patches/cpu-afterburner.patch  27 files, +2088 / -158,  137 KB —— 改动本身
 scripts/setup.sh               cmake 配置 + 编译（不联网、不打 patch）
 scripts/verify-tree.sh         校验这棵树 = 基线 + patch，逐字节
 ```
@@ -78,6 +78,7 @@ bash scripts/verify-tree.sh
 > 对照组为官方 CPU 预编译版。2026-12-29 的本机（Ultra 7 155H）ABBA：
 > Nanbeige `tg128 @t16` **10.34 -> 13.51 t/s（+30.7%）**，`pp512 @t16` 96.03 -> 97.66 t/s；
 > Qwen3.5-2B Q4 `tg128 @t16` 冷态 **43.05 t/s**（官方默认 35.97），达到 40 t/s 目标。
+> MiniCPM5-15B-A2.5B Q4 `tg128 @t16` **22.86 -> 29.67 t/s（+29.8%）**，`pp512` 137.15 -> 159.42 t/s。
 > 数据、正确性回归和复现命令见 [docs/decode-afterburner-report.md](docs/decode-afterburner-report.md)；
 > 更早的 `b13792`/Xeon 与多模型记录见 [docs/cpu-model-benchmarks.md](docs/cpu-model-benchmarks.md)。
 
@@ -85,6 +86,7 @@ bash scripts/verify-tree.sh
 |---|---|---|
 | **双布局 Q4_K：prefill 用 repack，decode 走原布局 vec_dot** | Nanbeige tg128 **+30.7~31.0%**（同批 ABBA），pp512 不退化；Qwen3.5-2B Q4 decode 冷态 **42.8~43.3 t/s**，高于 40 目标 | [decode-afterburner-report.md](docs/decode-afterburner-report.md) |
 | **repack 解码分块 4 -> 16 + Gated DeltaNet 行块并行** | Qwen3.5-2B 冷态 43.05 t/s；GDN logits 与原路径逐字节一致 | [decode-afterburner-report.md](docs/decode-afterburner-report.md) |
+| **3D MoE 专家权重的双布局支持** | MiniCPM5-15B Q4 `tg128 @t16` 22.86 -> **29.67 t/s（+29.8%）**，pp512 +16.2%；逐 logits 与 `--no-repack` 一致 | [decode-afterburner-report.md](docs/decode-afterburner-report.md) |
 | **prefill MUL_MAT 分块 + Q8_0 路径（Xeon 旧记录）** | Nanbeige 4.3 3B Q4：pp512 **+10.6%**，tg 持平（本轮 Q4_K 双布局后 decode 已另行提速） | [cpu-model-benchmarks](docs/cpu-model-benchmarks.md) |
 | **MUL_MAT_ID 负载切分** | decode **+5.7%** / prefill **+18.3%** | [mul-mat-id-load-balance](specs/mul-mat-id-load-balance.md) |
 | **per-op profiler** | 零开销，随时能看钱花在哪 | [op-profiler](specs/op-profiler.md) |

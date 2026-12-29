@@ -1,7 +1,7 @@
 # patch 说明
 
 ```
-cpu-afterburner.patch     27 files changed, 2004 insertions(+), 158 deletions(-)   136 KB
+cpu-afterburner.patch     27 files changed, 2088 insertions(+), 158 deletions(-)   137 KB
 ```
 
 > **源码已随仓库分发**（`llama.cpp/`，5,185 文件，不含上游 `docs/` 与 `models/`）。这份
@@ -172,7 +172,7 @@ pp256 整图 barrier 等待从 ~14% 降到 ~5%。数据与命令见 `docs/cpu-mo
 
 | 文件 | 改动 |
 |---|---|
-| `ggml/src/ggml-cpu/repack.cpp` | Q4_K 8x8 tensor 额外保存一份对齐的原始 Q4_K 行；单 token `MUL_MAT` 走原布局 `vec_dot_q4_K_q8_K`，prefill 仍走 repacked GEMM。开关 `GGML_CPU_DUAL_Q4K`（默认 1）、`GGML_Q4K_DUAL_CHUNK`（默认 16） |
+| `ggml/src/ggml-cpu/repack.cpp` | Q4_K 8x8 tensor 额外保存一份对齐的原始 Q4_K 行（`ggml_nrows()` 行，支持 3D 专家权重）；单 token `MUL_MAT` 和 `MUL_MAT_ID` 走原布局 `vec_dot_q4_K_q8_K`，prefill 仍走 repacked GEMM。开关 `GGML_CPU_DUAL_Q4K`（默认 1）、`GGML_Q4K_DUAL_CHUNK`（默认 16）、`GGML_Q4K_DUAL_MMID`（默认 1） |
 | `ggml/src/ggml-cpu/ops.cpp` | Gated DeltaNet 的单 token、`K=1`、单 seq F32 快路径：按状态行块（默认 16 行）动态领活，替代每线程固定一个 head；开关 `GGML_GDN_FAST`、`GGML_GDN_CHUNK` |
 
 原因：本机官方默认 repack 路径上 Q4_K GEMV 只有约 37 GB/s，而原布局 `vec_dot_q4_K_q8_K`
@@ -181,8 +181,11 @@ pp256 整图 barrier 等待从 ~14% 降到 ~5%。数据与命令见 `docs/cpu-mo
 结果（Ultra 7 155H，同机官方 b13762 vs afterburner，ABBA）：
 Nanbeige3B Q4 `tg128@t16` 10.34 → **13.51 t/s（+30.7%）**，`pp512@t16` 96.03 → **97.66 t/s**；
 Qwen3.5-2B Q4 `tg128@t16` 冷态 35.97 → **43.05 t/s**（官方 `--repack 0` 43.34，约持平）。
+MiniCPM5-15B-A2.5B Q4 `tg128@t16` 22.86 → **29.67 t/s（+29.8%）**，`pp512@t16` 137.15 → **159.42 t/s**
+（官方 `--repack 0` 28.60；3D 专家 `(ne0, ne1, n_expert)` 与 16 路 `src1` 的 MoE 路径均覆盖）。
 正确性：Nanbeige 双布局与“只关闭 q4_K repack”的对照逐 logits SHA256 完全相同；
-Qwen 默认与 `--no-repack` 逐 logits 相同，GDN 快路径与原 GDN 逐 logits 相同。
+Qwen 默认与 `--no-repack` 逐 logits 相同，GDN 快路径与原 GDN 逐 logits 相同；
+MiniCPM5 默认与 `--no-repack` 逐 logits 相同（PPL 7.1170）。
 详见 `docs/decode-afterburner-report.md`。
 
 ## 活跃开关一览
@@ -201,6 +204,7 @@ Qwen 默认与 `--no-repack` 逐 logits 相同，GDN 快路径与原 GDN 逐 log
 | `--spec-ngram-lz-gate 0\|1` | 运行期 | 低接受率自动暂停，默认 1 |
 | `GGML_CPU_DUAL_Q4K=0` | 运行期 | 关闭 Q4_K 双布局（回到上游 repack decode） |
 | `GGML_Q4K_DUAL_CHUNK=N` | 运行期 | 双布局 decode 每块行数，默认 16 |
+| `GGML_Q4K_DUAL_MMID=0` | 运行期 | 关闭 MoE `MUL_MAT_ID` 的 Q4_K 双布局快路径 |
 | `GGML_MM_CHUNKS=N` | 运行期 | repack 路径每线程动态块数，默认 16 |
 | `GGML_GDN_FAST=0` | 运行期 | 关闭 Gated DeltaNet decode 行块并行 |
 | `GGML_GDN_CHUNK=N` | 运行期 | GDN 每块状态行数，默认 16 |

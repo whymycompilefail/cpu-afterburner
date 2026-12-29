@@ -5117,10 +5117,80 @@ class q4_K_8x8_dual_traits : public tensor_traits<block_q4_K, 8, 8, GGML_TYPE_Q8
         }
     }
 
+    void forward_mul_mat_id_original(ggml_compute_params * params, ggml_tensor * op) {
+        const ggml_tensor * src0 = op->src[0];
+        const ggml_tensor * src1 = op->src[1];
+        const ggml_tensor * ids  = op->src[2];
+        ggml_tensor *       dst  = op;
+
+        const int ith = params->ith;
+        const int nth = params->nth;
+        const int64_t ne00 = src0->ne[0];
+        const int64_t ne01 = src0->ne[1];
+        const int64_t n_ids = ids->ne[0];
+        const int64_t ne11 = src1->ne[1];
+
+        GGML_ASSERT(src1->type == GGML_TYPE_F32);
+        GGML_ASSERT(src1->ne[0] == ne00);
+        GGML_ASSERT(ne11 >= 1 && src1->ne[2] == 1 && src1->ne[3] == 1);
+        GGML_ASSERT(n_ids % ne11 == 0);
+        GGML_ASSERT(ids->type == GGML_TYPE_I32);
+        GGML_ASSERT(ids->ne[1] == 1 && ids->ne[2] == 1 && ids->ne[3] == 1);
+        GGML_ASSERT(src0->ne[2] >= 1 && src0->ne[3] == 1);
+        GGML_ASSERT(dst->type == GGML_TYPE_F32);
+        GGML_ASSERT(ne00 % QK_K == 0);
+        GGML_ASSERT(original_aligned != nullptr);
+
+        const size_t row_size_q8 = sizeof(block_q8_K) * (ne00 / QK_K);
+        GGML_ASSERT(params->wsize >= row_size_q8 * ne11);
+
+        const auto from_float = ggml_get_type_traits_cpu(GGML_TYPE_Q8_K)->from_float;
+        for (int64_t r = ith; r < ne11; r += nth) {
+            from_float((const float *) ((const char *) src1->data + r * src1->nb[1]),
+                       (char *) params->wdata + r * row_size_q8, ne00);
+        }
+
+        static const int64_t chunk_size = ggml_repack_env_int("GGML_Q4K_DUAL_CHUNK", 16);
+        const int64_t n_chunks = (ne01 + chunk_size - 1) / chunk_size;
+        const int64_t n_units  = n_ids * n_chunks;
+
+        if (ith == 0) {
+            ggml_threadpool_chunk_set(params->threadpool, nth);
+        }
+        ggml_barrier(params->threadpool);
+
+        int64_t unit = ith;
+        while (unit < n_units) {
+            const int64_t slot = unit / n_chunks;
+            const int64_t ci   = unit - slot * n_chunks;
+            const int32_t expert = *(const int32_t *) ((const char *) ids->data + slot * ids->nb[0]);
+            float * out = (float *) ((char *) dst->data + slot * dst->nb[1]);
+
+            if (expert < 0) {
+                if (ci == 0) {
+                    std::memset(out, 0, ne01 * sizeof(float));
+                }
+            } else {
+                GGML_ASSERT(expert < src0->ne[2]);
+                const int64_t row0 = ci * chunk_size;
+                const int64_t row1 = MIN(row0 + chunk_size, ne01);
+                const uint8_t * weight = original_aligned + (size_t) expert * ne01 * original_row_stride;
+                const char * q8 = (const char *) params->wdata + (slot % ne11) * row_size_q8;
+                for (int64_t row = row0; row < row1; ++row) {
+                    ggml_vec_dot_q4_K_q8_K(ne00, out + row, 0,
+                                           weight + row * original_row_stride, 0,
+                                           q8, 0, 1);
+                }
+            }
+
+            unit = ggml_threadpool_chunk_add(params->threadpool, 1);
+        }
+    }
+
   public:
     void save_original(const ggml_tensor * tensor, const void * data, size_t size) {
         const size_t row_bytes = ggml_row_size(tensor->type, tensor->ne[0]);
-        const size_t rows      = tensor->ne[1];
+        const size_t rows      = ggml_nrows(tensor);
         GGML_ASSERT(size == rows * row_bytes);
 
         original_row_stride = GGML_PAD(row_bytes, 64);
@@ -5141,6 +5211,20 @@ class q4_K_8x8_dual_traits : public tensor_traits<block_q4_K, 8, 8, GGML_TYPE_Q8
             op->src[0]->ne[2] == 1 && op->src[0]->ne[3] == 1 &&
             op->src[2] == nullptr) {
             forward_mul_mat_original(params, op);
+            return true;
+        }
+        static const bool dual_mmid = ggml_repack_env_int("GGML_Q4K_DUAL_MMID", 1) != 0;
+        if (op->op == GGML_OP_MUL_MAT_ID &&
+            dual_mmid &&
+            original_aligned != nullptr &&
+            op->src[1]->type == GGML_TYPE_F32 &&
+            op->src[1]->ne[1] >= 1 && op->src[1]->ne[2] == 1 && op->src[1]->ne[3] == 1 &&
+            op->src[2]->type == GGML_TYPE_I32 &&
+            op->src[2]->ne[1] == 1 && op->src[2]->ne[2] == 1 && op->src[2]->ne[3] == 1 &&
+            op->src[2]->ne[0] % op->src[1]->ne[1] == 0 &&
+            op->src[0]->ne[2] >= 1 && op->src[0]->ne[3] == 1 &&
+            op->type == GGML_TYPE_F32) {
+            forward_mul_mat_id_original(params, op);
             return true;
         }
         return tensor_traits<block_q4_K, 8, 8, GGML_TYPE_Q8_K>::compute_forward(params, op);
