@@ -14,7 +14,7 @@
 
 ```
 llama.cpp/                     5,185 文件 —— 上游 4ce0974 + 本 patch 的结果
-patches/cpu-afterburner.patch  27 files, +2088 / -158,  137 KB —— 改动本身
+patches/cpu-afterburner.patch  28 files, +2229 / -158,  145 KB —— 改动本身
 scripts/setup.sh               cmake 配置 + 编译（不联网、不打 patch）
 scripts/verify-tree.sh         校验这棵树 = 基线 + patch，逐字节
 ```
@@ -67,7 +67,7 @@ bash scripts/verify-tree.sh
 ```
 
 它会去上游取 `4ce0974` 的树（只取 tree，不下载文件内容），然后按 blob 哈希比对，
-要求「与基线不同的文件恰好是 patch 里那 27 个」。这个脚本存在的意义是防止
+要求「与基线不同的文件恰好是 patch 里那 28 个」。这个脚本存在的意义是防止
 **源码副本静默腐化**——这正是当初不敢把源码放进仓库的理由，现在用一条命令解决。
 
 ---
@@ -78,7 +78,9 @@ bash scripts/verify-tree.sh
 > 对照组为官方 CPU 预编译版。2026-12-29 的本机（Ultra 7 155H）ABBA：
 > Nanbeige `tg128 @t16` **10.34 -> 13.51 t/s（+30.7%）**，`pp512 @t16` 96.03 -> 97.66 t/s；
 > Qwen3.5-2B Q4 `tg128 @t16` 冷态 **43.05 t/s**（官方默认 35.97），达到 40 t/s 目标。
-> MiniCPM5-15B-A2.5B Q4 `tg128 @t16` **22.86 -> 29.67 t/s（+29.8%）**，`pp512` 137.15 -> 159.42 t/s。
+> MiniCPM5-15B-A2.5B Q4 `tg128 @t16` **22.86 -> 29.39 t/s（+28.6%，默认 1.5 GiB 预算）**，`pp512` 137.15 -> 159.42 t/s。
+> 双布局默认有 **1.5 GiB 额外内存预算**；超出预算的张量走单份 repacked 权重的 AVX-VNNI GEMV。
+> 要零额外权重内存，设 `GGML_CPU_DUAL_Q4K=0`（Qwen 约 38.8 t/s、Nanbeige 约 12.6 t/s）。
 > 数据、正确性回归和复现命令见 [docs/decode-afterburner-report.md](docs/decode-afterburner-report.md)；
 > 更早的 `b13792`/Xeon 与多模型记录见 [docs/cpu-model-benchmarks.md](docs/cpu-model-benchmarks.md)。
 
@@ -86,7 +88,8 @@ bash scripts/verify-tree.sh
 |---|---|---|
 | **双布局 Q4_K：prefill 用 repack，decode 走原布局 vec_dot** | Nanbeige tg128 **+30.7~31.0%**（同批 ABBA），pp512 不退化；Qwen3.5-2B Q4 decode 冷态 **42.8~43.3 t/s**，高于 40 目标 | [decode-afterburner-report.md](docs/decode-afterburner-report.md) |
 | **repack 解码分块 4 -> 16 + Gated DeltaNet 行块并行** | Qwen3.5-2B 冷态 43.05 t/s；GDN logits 与原路径逐字节一致 | [decode-afterburner-report.md](docs/decode-afterburner-report.md) |
-| **3D MoE 专家权重的双布局支持** | MiniCPM5-15B Q4 `tg128 @t16` 22.86 -> **29.67 t/s（+29.8%）**，pp512 +16.2%；逐 logits 与 `--no-repack` 一致 | [decode-afterburner-report.md](docs/decode-afterburner-report.md) |
+| **3D MoE 专家权重的双布局支持** | MiniCPM5-15B Q4 `tg128 @t16` 22.86 -> **29.39 t/s（+28.6%）**，pp512 +16.2%；全额双布局时 29.67 且逐 logits 与 `--no-repack` 一致 | [decode-afterburner-report.md](docs/decode-afterburner-report.md) |
+| **双布局 1.5 GiB 内存预算 + AVX-VNNI repacked GEMV** | 默认不再无限复制；Nanbeige/Qwen 仍可全额双布局，MiniCPM5 额外内存 6.55 -> 至多 1.5 GiB 且 tg128 约 29.4 t/s；零额外内存时 VNNI 单布局仍高于官方默认 | [decode-afterburner-report.md](docs/decode-afterburner-report.md) |
 | **prefill MUL_MAT 分块 + Q8_0 路径（Xeon 旧记录）** | Nanbeige 4.3 3B Q4：pp512 **+10.6%**，tg 持平（本轮 Q4_K 双布局后 decode 已另行提速） | [cpu-model-benchmarks](docs/cpu-model-benchmarks.md) |
 | **MUL_MAT_ID 负载切分** | decode **+5.7%** / prefill **+18.3%** | [mul-mat-id-load-balance](specs/mul-mat-id-load-balance.md) |
 | **per-op profiler** | 零开销，随时能看钱花在哪 | [op-profiler](specs/op-profiler.md) |
@@ -189,5 +192,5 @@ profiler 给出的证据：`MUL_MAT_ID` 的 `max/mean = 1.173`（关键路径白
 ## License
 
 MIT。`llama.cpp/` 是上游 llama.cpp 的副本（同为 MIT，见 `llama.cpp/LICENSE`），
-我们的改动是 `patches/cpu-afterburner.patch` 里那 27 个文件。
+我们的改动是 `patches/cpu-afterburner.patch` 里那 28 个文件。
 移植部分（profiler）来自 smolmaxxing（同为 MIT），已在对应 spec 中标注。

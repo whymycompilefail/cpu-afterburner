@@ -12,8 +12,9 @@
 | Nanbeige4.3-3B-Q4_K_M `pp512` @ t=16 | 96.03 t/s | **97.66 t/s** | **+1.7%**（不退化） |
 | Qwen3.5-2B-Q4_K_M `tg128` @ t=16（冷却后） | 35.97 t/s | **43.05 t/s** | **+19.7%**，高于 40 目标 |
 | Qwen3.5-2B-Q4_K_M `tg128` @ t=16，官方 `--repack 0` | 43.34 t/s | 43.05 t/s | **约持平（-0.7%）** |
-| MiniCPM5-15B-A2.5B-Q4_K_M `tg128` @ t=16 | 22.86 t/s | **29.67 t/s** | **+29.8%**（3D MoE 修复后） |
-| MiniCPM5-15B-A2.5B-Q4_K_M `tg128` @ t=16，官方 `--repack 0` | 28.60 t/s | 29.67 t/s | **+3.7%** |
+| MiniCPM5-15B-A2.5B-Q4_K_M `tg128` @ t=16（默认 1.5 GiB 预算） | 22.86 t/s | **29.39 t/s** | **+28.6%**（3D MoE 修复后） |
+| MiniCPM5-15B-A2.5B-Q4_K_M `tg128` @ t=16（`DUAL_Q4K=1` 全额） | 22.86 t/s | 29.67 t/s | +29.8%（需要额外 6.55 GiB） |
+| MiniCPM5-15B-A2.5B-Q4_K_M `tg128` @ t=16，官方 `--repack 0` | 28.60 t/s | 29.39 t/s | **+2.8%** |
 | MiniCPM5-15B-A2.5B-Q4_K_M `pp512` @ t=16 | 137.15 t/s | **159.42 t/s** | **+16.2%** |
 
 > `b13762` 的 commit 是 `5b90097e9`。本机 `D:\llama-official\bin` 中的官方
@@ -23,8 +24,9 @@
 
 **一句话机制**：官方默认给 Q4_K 权重启用的 CPU repack 布局，对 decode 的 Q4_K GEMV 是负优化
 （实测约 37 GB/s，而原布局 `vec_dot_q4_K_q8_K` 可达 55~61 GB/s）；但 prefill 的 Q4_K GEMM
-又确实需要 repack。afterburner 现在同时保留两份 CPU 权重：repacked 副本给 prefill，
-原始 Q4_K 行给单 token decode。模型文件、量化格式和公开 API 都不变。
+又确实需要 repack。afterburner 现在默认让 repacked 副本继续服务 prefill，并在
+**最多 1.5 GiB 的额外内存预算内**保存原始 Q4_K 行给 decode；预算超出的张量不再复制，
+退回单份 repacked 权重并走新的 AVX-VNNI GEMV 内核。模型文件、量化格式和公开 API 都不变。
 
 ## 2. 测量环境
 
@@ -234,15 +236,65 @@ q4_K 的 MoE 调用已全部走原布局；`generic=52` 是 q6_K 的原有 gener
 | 版本/口径 | tg128 @t16 | 相对官方默认 |
 |---|---:|---:|
 | 官方默认 | 22.86 t/s | — |
-| afterburner 默认（双布局 + MoE 快路径） | **29.60 / 29.73，平均 29.67 t/s** | **+29.8%** |
+| afterburner 默认（1.5 GiB 预算 + MoE 快路径） | **29.39 ± 0.40 t/s** | **+28.6%** |
+| afterburner `GGML_CPU_DUAL_Q4K=1`（全额双布局） | 29.60 / 29.73，平均 29.67 t/s | +29.8% |
 | 官方 `--repack 0` | 28.60 t/s | +25.1% |
 | afterburner `pp512`（官方 137.15） | **159.42 t/s** | **+16.2%** |
 
-正确性：`llama-perplexity -c 128 -b 1 -ub 1 --chunks 1 --save-all-logits`，默认双布局与
-`--no-repack` 的 logits 文件均为 16,451,596 B，SHA256 完全相同
+正确性：`llama-perplexity -c 128 -b 1 -ub 1 --chunks 1 --save-all-logits`，全额双布局
+（`GGML_CPU_DUAL_Q4K=1`）与 `--no-repack` 的 logits 文件均为 16,451,596 B，SHA256 完全相同
 （`978886cdd451e84e57bf643c...`）；两端最终 PPL 都是 **7.1170 ± 2.56395**。
 修复前默认构建会崩；只修 `save_original`、未支持 16 路 `src1` 时 PPL 为 7.2873（与
 7.1170 不同），说明当初的 logits 不一致确实来自退回 repack 的 14 次调用，而不是数值舍入。
+默认 1.5 GiB 预算下 MiniCPM5 的部分专家不再复制、走 VNNI repacked 内核，PPL 为 7.3046；
+这是两种合法权重布局之间的浮点求和顺序差。全额双布局（=1）才保证与 `--no-repack` 逐字节一致。
+
+## 6-B. 内存副作用的修正：1.5 GiB 预算 + AVX-VNNI repacked GEMV
+
+用户指出无条件双布局会在 MiniCPM5-15B 上额外复制约 6.55 GiB 的 Q4_K 权重，这不是小代价。
+本轮把双布局从“默认全量复制”改成“**默认有硬上限的预算**”，并给单份 repacked 权重补了
+一个 AVX-VNNI decode 内核作为零额外内存的后备路径。
+
+### 6-B.1 权重体积与预算
+
+按三个 GGUF 的 tensor 表统计 Q4_K 权重：
+
+| 模型 | Q4_K 权重 | 全额双布局的额外内存 | 默认预算下 |
+|---|---:|---:|---|
+| Nanbeige4.3-3B Q4 | 1.255 GiB | 1.255 GiB | 全额双布局 |
+| Qwen3.5-2B Q4 | 0.479 GiB | 0.479 GiB | 全额双布局 |
+| MiniCPM5-15B-A2.5B Q4 | 6.552 GiB | 6.552 GiB | 最多 1.5 GiB，其余走 VNNI |
+
+默认 `GGML_CPU_DUAL_Q4K` 为 auto：
+
+- 未设置 / `auto`：每个 Q4_K 张量在 `GGML_Q4K_DUAL_BUDGET_MB` **默认 1536 MiB** 的预算内
+  才分配原始行副本；超出预算的张量不复制，继续用 repacked 权重；
+- `GGML_CPU_DUAL_Q4K=0`：完全关闭双布局，**零额外权重内存**，全部走单份 repacked 权重
+  （有 AVX-VNNI 内核时）；
+- `GGML_CPU_DUAL_Q4K=1`：不限额，给愿意付内存的机器保留原来的峰值速度。
+
+### 6-B.2 AVX-VNNI 单布局内核
+
+新增 `ggml_gemv_q4_K_8x8_q8_K_vnni()`（`ggml/src/ggml-cpu/arch/x86/repack.cpp`），
+直接对 repacked `Q4_Kx8` + `Q8_K` 做 `vpdpbusd` 整数点积。它不保存第二份权重，
+prefill 仍走原来的 repacked GEMM；只在 decode 的 GEMV 选择新内核。
+`GGML_Q4K_VNNI=0` 可退回旧 AVX2 内核做 A/B。
+
+- 正确性：Qwen 上 VNNI 开/关的 `-b 1` logits 文件 SHA256 **完全相同**
+  （`586dab3a6af1d98b70ffc0d9...`），两端 PPL 都是 22.1939（旧 repack 内核的输出不变）。
+- 单份 repacked 权重（`GGML_CPU_DUAL_Q4K=0`，零额外内存）实测：
+  - Qwen3.5-2B `tg128` @t16 冷态 **38.75 t/s**（官方默认 35.97；没再达到 40，但 +7.7%），
+    热态约 37.95–38.97；
+  - Nanbeige `tg128` @t16 **12.44 t/s**、@t18 **12.59 t/s**（官方默认 10.34/10.79，
+    约 +20%/+17%），prefill 不受影响；
+  - MiniCPM5-15B `tg128` @t16 **27.02 t/s**（官方默认 22.86，+18.2%），无崩溃。
+- 这些单布局结果比全额双布局低约 8–13%，但仍明显高于旧 repack 内核和官方默认。
+  如果目标是 Qwen 的 40 t/s 绝对门槛，仍需要 Qwen 的 0.48 GiB 原始副本预算；
+  如果优先级是**零额外权重内存**，用 `GGML_CPU_DUAL_Q4K=0`，Qwen 会降到约 38.8 t/s。
+
+默认 1.5 GiB 预算已实测覆盖 Nanbeige 与 Qwen 的完整 Q4_K（profile 中 q4_K 实得带宽仍为
+59.69 / 55.32 GB/s，说明走的是原始行快路径）；MiniCPM5 只复制预算内的张量，默认结果为
+**29.39 t/s（+28.6%）**，同时把最坏额外内存从 6.55 GiB 压到 1.5 GiB。
 
 ## 7. 被淘汰的路线（按实测记录）
 
@@ -286,6 +338,10 @@ $q = 'D:\models\Qwen3.5-2B\Qwen3.5-2B-Q4_K_M.gguf'
 D:\cpu-afterburner\llama.cpp\build-clang\bin\llama-bench.exe -m $q -lm none -fa on -p 0 -n 128 -t 16 -r 3
 # 对 Qwen，可在同一份官方二进制上再测一次官方最好的 decode 配置：
 D:\llama-official\bin\llama-bench.exe -m $q -lm none -fa on -p 0 -n 128 -t 16 -r 3 --repack 0
+
+# 零额外权重内存：关闭双布局，只保留单份 repacked 权重（走 VNNI GEMV）
+$env:GGML_CPU_DUAL_Q4K = '0'
+D:\cpu-afterburner\llama.cpp\build-clang\bin\llama-bench.exe -m $q -lm none -fa on -p 0 -n 128 -t 16 -r 3
 ```
 
 回归：
@@ -299,15 +355,18 @@ llama-perplexity.exe -m <模型> -f docs\bench\ppl-input.txt -c 128 -b 1 -ub 1 -
 
 | 变量 | 默认 | 作用 |
 |---|---:|---|
-| `GGML_CPU_DUAL_Q4K` | 1 | 0 = 关闭双布局（回到上游 repack） |
+| `GGML_CPU_DUAL_Q4K` | auto | `0` = 关闭双布局（零额外权重内存，走单布局 VNNI）；`auto`/不设 = 预算内双布局；`1` = 不限额双布局 |
+| `GGML_Q4K_DUAL_BUDGET_MB` | 1536 | auto 模式允许的额外原始权重内存上限（MiB） |
 | `GGML_Q4K_DUAL_CHUNK` | 16 | 双布局 decode 每次领多少行 |
 | `GGML_MM_CHUNKS` | 16 | repack 路径每线程动态块数 |
 | `GGML_GDN_FAST` | 1 | 0 = 关闭 GDN 行块并行 |
 | `GGML_GDN_CHUNK` | 16 | GDN 每次领多少状态行 |
 | `GGML_Q4K_DUAL_MMID` | 1 | 0 = 关闭 MoE `MUL_MAT_ID` 的双布局快路径 |
+| `GGML_Q4K_VNNI` | 1 | 0 = 退回旧 AVX2 repacked Q4_K GEMV（用于 A/B；新内核已是 VNNI） |
 
-本轮源码改动只有 `llama.cpp/ggml/src/ggml-cpu/repack.cpp` 和
-`llama.cpp/ggml/src/ggml-cpu/ops.cpp`（以及更新后的 patch 记录）。
+本轮源码改动为 `llama.cpp/ggml/src/ggml-cpu/repack.cpp`、
+`llama.cpp/ggml/src/ggml-cpu/ops.cpp` 和 `llama.cpp/ggml/src/ggml-cpu/arch/x86/repack.cpp`
+（以及更新后的 patch 记录）。
 原始测量日志在 `docs/bench/final-*.txt`，模型文件和工作区外的模型路径不在仓库内。
 
 ## 9. 还没做 / 可以继续的方向

@@ -635,6 +635,141 @@ index 72a7519..5f125b5 100644
          acc = _mm256_fmadd_ps( d, q, acc );
      }
  
+diff --git a/ggml/src/ggml-cpu/arch/x86/repack.cpp b/ggml/src/ggml-cpu/arch/x86/repack.cpp
+index b048e38..a767b47 100644
+--- a/ggml/src/ggml-cpu/arch/x86/repack.cpp
++++ b/ggml/src/ggml-cpu/arch/x86/repack.cpp
+@@ -1461,6 +1461,113 @@ void ggml_gemv_q4_0_8x8_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const vo
+     ggml_gemv_q4_0_8x8_q8_0_generic(n, s, bs, vx, vy, nr, nc);
+ }
+ 
++#if defined(__AVXVNNI__)
++static inline __m128i ggml_q4_K_8x8_decode_scales(const uint8_t * GGML_RESTRICT src) {
++    static const uint32_t kmask1 = 0x3f3f3f3f;
++    static const uint32_t kmask2 = 0x0f0f0f0f;
++    static const uint32_t kmask3 = 0x03030303;
++    uint32_t utmp[4];
++    memcpy(utmp, src, 12);
++    utmp[3] = ((utmp[2] >> 4) & kmask2) | (((utmp[1] >> 6) & kmask3) << 4);
++    const uint32_t uaux = utmp[1] & kmask1;
++    utmp[1] = (utmp[2] & kmask2) | (((utmp[0] >> 6) & kmask3) << 4);
++    utmp[2] = uaux;
++    utmp[0] &= kmask1;
++    return _mm_set_epi32((int) utmp[3], (int) utmp[2], (int) utmp[1], (int) utmp[0]);
++}
++
++static inline void ggml_q4_K_8x8_scale_rows(__m128i bytes, __m256i &lo, __m256i &hi) {
++    const __m128i mask_lo = _mm_setr_epi8(0, 0, 1, 1, 2, 2, 3, 3, -1, -1, -1, -1, -1, -1, -1, -1);
++    const __m128i mask_hi = _mm_setr_epi8(4, 4, 5, 5, 6, 6, 7, 7, -1, -1, -1, -1, -1, -1, -1, -1);
++    lo = _mm256_cvtepu8_epi32(_mm_shuffle_epi8(bytes, mask_lo));
++    hi = _mm256_cvtepu8_epi32(_mm_shuffle_epi8(bytes, mask_hi));
++}
++
++static void ggml_gemv_q4_K_8x8_q8_K_vnni(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, int nr, int nc) {
++    assert(n % QK_K == 0);
++    assert(nc % 8 == 0);
++
++    const int     nb        = n / QK_K;
++    const int64_t block_nb  = nb;
++    const __m256i m4        = _mm256_set1_epi8(0x0F);
++    const __m256i nat_order = _mm256_setr_epi32(0, 1, 4, 5, 2, 3, 6, 7);
++
++    const block_q4_Kx8 * b_ptr_start = (const block_q4_Kx8 *) vx;
++    const block_q8_K   * a_ptr_start = (const block_q8_K   *) vy;
++
++    for (int64_t y = 0; y < nr; ++y) {
++        const block_q8_K * a_ptr = a_ptr_start + y * block_nb;
++        for (int64_t x = 0; x < nc / 8; ++x) {
++            const block_q4_Kx8 * b_ptr = b_ptr_start + x * block_nb;
++            __m256 acc_row = _mm256_setzero_ps();
++            __m256 acc_min = _mm256_setzero_ps();
++
++            for (int b = 0; b < nb; ++b) {
++                __m256i isum = _mm256_setzero_si256();
++                __m256i imin = _mm256_setzero_si256();
++
++                for (int q = 0; q < 4; ++q) {
++                    __m256i acc_lo0 = _mm256_setzero_si256();
++                    __m256i acc_hi0 = _mm256_setzero_si256();
++                    __m256i acc_lo1 = _mm256_setzero_si256();
++                    __m256i acc_hi1 = _mm256_setzero_si256();
++
++                    for (int t = 0; t < 4; ++t) {
++                        const uint8_t * qs = b_ptr[b].qs + (4 * q + t) * 64;
++                        const __m256i raw0 = _mm256_loadu_si256((const __m256i *) (qs + 0));
++                        const __m256i raw1 = _mm256_loadu_si256((const __m256i *) (qs + 32));
++
++                        const __m256i wlo0 = _mm256_and_si256(raw0, m4);
++                        const __m256i wlo1 = _mm256_and_si256(raw1, m4);
++                        const __m256i whi0 = _mm256_and_si256(_mm256_srli_epi16(raw0, 4), m4);
++                        const __m256i whi1 = _mm256_and_si256(_mm256_srli_epi16(raw1, 4), m4);
++
++                        const int8_t * aq = a_ptr[b].qs + (2 * q) * 32 + t * 8;
++                        const __m256i blo = _mm256_broadcastq_epi64(_mm_loadl_epi64((const __m128i *) aq));
++                        const __m256i bhi = _mm256_broadcastq_epi64(_mm_loadl_epi64((const __m128i *) (aq + 32)));
++
++                        acc_lo0 = _mm256_dpbusd_avx_epi32(acc_lo0, wlo0, blo);
++                        acc_lo1 = _mm256_dpbusd_avx_epi32(acc_lo1, wlo1, blo);
++                        acc_hi0 = _mm256_dpbusd_avx_epi32(acc_hi0, whi0, bhi);
++                        acc_hi1 = _mm256_dpbusd_avx_epi32(acc_hi1, whi1, bhi);
++                    }
++
++                    const __m128i blo = ggml_q4_K_8x8_decode_scales(b_ptr[b].scales + 24 * q);
++                    const __m128i bhi = ggml_q4_K_8x8_decode_scales(b_ptr[b].scales + 24 * q + 12);
++
++                    __m256i slo0, slo1, shi0, shi1;
++                    ggml_q4_K_8x8_scale_rows(blo, slo0, slo1);
++                    ggml_q4_K_8x8_scale_rows(bhi, shi0, shi1);
++
++                    const __m256i t0 = _mm256_add_epi32(_mm256_mullo_epi32(acc_lo0, slo0),
++                                                        _mm256_mullo_epi32(acc_hi0, shi0));
++                    const __m256i t1 = _mm256_add_epi32(_mm256_mullo_epi32(acc_lo1, slo1),
++                                                        _mm256_mullo_epi32(acc_hi1, shi1));
++                    const __m256i rows = _mm256_permutevar8x32_epi32(_mm256_hadd_epi32(t0, t1), nat_order);
++                    isum = _mm256_add_epi32(isum, rows);
++
++                    const __m256i mlo = _mm256_cvtepu8_epi32(_mm_srli_si128(blo, 8));
++                    const __m256i mhi = _mm256_cvtepu8_epi32(_mm_srli_si128(bhi, 8));
++                    const int bsum_lo = (int) a_ptr[b].bsums[4 * q + 0] + (int) a_ptr[b].bsums[4 * q + 1];
++                    const int bsum_hi = (int) a_ptr[b].bsums[4 * q + 2] + (int) a_ptr[b].bsums[4 * q + 3];
++                    imin = _mm256_add_epi32(imin, _mm256_add_epi32(
++                            _mm256_mullo_epi32(mlo, _mm256_set1_epi32(bsum_lo)),
++                            _mm256_mullo_epi32(mhi, _mm256_set1_epi32(bsum_hi))));
++                }
++
++                const __m256 d    = GGML_F32Cx8_LOAD(b_ptr[b].d);
++                const __m256 dmin = GGML_F32Cx8_LOAD(b_ptr[b].dmin);
++                const __m256 da   = _mm256_set1_ps(a_ptr[b].d);
++                acc_row = _mm256_fmadd_ps(_mm256_mul_ps(d, da), _mm256_cvtepi32_ps(isum), acc_row);
++                acc_min = _mm256_fmadd_ps(_mm256_mul_ps(dmin, da), _mm256_cvtepi32_ps(imin), acc_min);
++            }
++
++            _mm256_storeu_ps(s + (y * nr + x * 8), _mm256_sub_ps(acc_row, acc_min));
++        }
++    }
++}
++#endif
++
+ void ggml_gemv_q4_K_8x8_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, int nr, int nc) {
+     const int qk = QK_K;
+     const int nb = n / qk;
+@@ -1484,6 +1591,16 @@ void ggml_gemv_q4_K_8x8_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const vo
+     UNUSED(blocklen);
+ 
+ #if defined(__AVX2__)
++#if defined(__AVXVNNI__)
++    static const bool use_vnni = []() {
++        const char * env = getenv("GGML_Q4K_VNNI");
++        return !env || atoi(env) != 0;
++    }();
++    if (use_vnni) {
++        ggml_gemv_q4_K_8x8_q8_K_vnni(n, s, bs, vx, vy, nr, nc);
++        return;
++    }
++#endif
+     // Lookup table to convert signed nibbles to signed bytes
+     __m256i signextendlut = _mm256_castsi128_si256(_mm_set_epi8(-1, -2, -3, -4, -5, -6, -7, -8, 7, 6, 5, 4, 3, 2, 1, 0));
+     signextendlut = _mm256_permute2f128_si256(signextendlut, signextendlut, 0);
 diff --git a/ggml/src/ggml-cpu/common.h b/ggml/src/ggml-cpu/common.h
 index 2c62e69..32096d8 100644
 --- a/ggml/src/ggml-cpu/common.h
@@ -1628,14 +1763,15 @@ index 22017df..59609cf 100644
  void ggml_compute_forward_add_rel_pos(const struct ggml_compute_params * params, struct ggml_tensor * dst);
  void ggml_compute_forward_rwkv_wkv6(const struct ggml_compute_params * params, struct ggml_tensor * dst);
 diff --git a/ggml/src/ggml-cpu/repack.cpp b/ggml/src/ggml-cpu/repack.cpp
-index 6624398..0d52752 100644
+index 6624398..1c832c1 100644
 --- a/ggml/src/ggml-cpu/repack.cpp
 +++ b/ggml/src/ggml-cpu/repack.cpp
-@@ -15,8 +15,27 @@
+@@ -15,8 +15,28 @@
  #include <cstring>
  #include <cassert>
  #include <cstdio>  // for GGML_ASSERT
 +#include <cstdlib> // for getenv (MUL_MAT_ID A/B switch)
++#include <atomic>
 +#include <vector>
  
  #include "repack.h"
@@ -1659,7 +1795,7 @@ index 6624398..0d52752 100644
  
  #if defined(__GNUC__)
  #pragma GCC diagnostic ignored "-Woverlength-strings"
-@@ -24,6 +43,11 @@
+@@ -24,6 +44,23 @@
  
  #define UNUSED GGML_UNUSED
  
@@ -1668,10 +1804,22 @@ index 6624398..0d52752 100644
 +    return value ? atoi(value) : default_value;
 +}
 +
++static std::atomic<size_t> g_repack_dual_bytes_used { 0 };
++
++static bool ggml_repack_dual_reserve(size_t bytes) {
++    size_t current = g_repack_dual_bytes_used.load(std::memory_order_relaxed);
++    while (current + bytes <= (size_t) ggml_repack_env_int("GGML_Q4K_DUAL_BUDGET_MB", 1536) * 1024 * 1024) {
++        if (g_repack_dual_bytes_used.compare_exchange_weak(current, current + bytes, std::memory_order_relaxed)) {
++            return true;
++        }
++    }
++    return false;
++}
++
  static inline int nearest_int(float fval) {
      assert(fabsf(fval) <= 4194303.f);
      float val = fval + 12582912.f;
-@@ -4552,6 +4576,7 @@ class tensor_traits_base : public ggml::cpu::tensor_traits {
+@@ -4552,6 +4589,7 @@ class tensor_traits_base : public ggml::cpu::tensor_traits {
  };
  
  template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PARAM_TYPE> class tensor_traits : public tensor_traits_base {
@@ -1679,7 +1827,7 @@ index 6624398..0d52752 100644
  
      bool work_size(int /* n_threads */, const struct ggml_tensor * op, size_t & size) override {
          // not realy a GGML_TYPE_Q8_0 but same size.
-@@ -4573,6 +4598,9 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4573,6 +4611,9 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
  
                      size += sizeof_mmid_row_mapping*ne02*(ne12 + 1);
  
@@ -1689,7 +1837,7 @@ index 6624398..0d52752 100644
                      return true;
                  }
              default:
-@@ -4707,10 +4735,13 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4707,10 +4748,13 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
          // disable for NUMA
          const bool disable_chunking = ggml_is_numa();
  
@@ -1705,7 +1853,7 @@ index 6624398..0d52752 100644
          int64_t chunk_size0 = (nr0 + nth_scaled - 1) / nth_scaled;
          int64_t nchunk0     = (nr0 + chunk_size0 - 1) / chunk_size0;
  
-@@ -4806,6 +4837,10 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4806,6 +4850,10 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
          GGML_ASSERT(ne13 == 1);
          GGML_ASSERT(ne3  == 1);
  
@@ -1716,7 +1864,7 @@ index 6624398..0d52752 100644
          GGML_ASSERT(src1->type == GGML_TYPE_F32);
  
          // row groups
-@@ -4823,7 +4858,8 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4823,7 +4871,8 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
  
          GGML_ASSERT(params->wsize >=
                  (GGML_PAD(nbw3, sizeof(int64_t)) +
@@ -1726,7 +1874,7 @@ index 6624398..0d52752 100644
                  );
  
          auto * wdata          = (char *)params->wdata;
-@@ -4833,6 +4869,39 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4833,6 +4882,39 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
          auto * matrix_row_counts = (int64_t *) (wdata_src1_end);                                        // [n_as]
          struct mmid_row_mapping * matrix_rows = (struct mmid_row_mapping *) (matrix_row_counts + n_as); // [n_as][ne12]
  
@@ -1766,7 +1914,7 @@ index 6624398..0d52752 100644
          // src1: float32 => param type
          for (int64_t i12 = 0; i12 < ne12; ++i12) {
              for (int64_t i11 = ith; i11 < ne11; i11 += nth) {
-@@ -4865,11 +4934,28 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4865,11 +4947,28 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                      matrix_row_counts[i02] += 1;
                  }
              }
@@ -1796,7 +1944,7 @@ index 6624398..0d52752 100644
          for (int cur_a = 0; cur_a < n_as; ++cur_a) {
              const int64_t cne1 = matrix_row_counts[cur_a];
  
-@@ -4879,9 +4965,6 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4879,9 +4978,6 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
  
              const auto * src0_cur = (const char *) src0->data + cur_a*nb02;
  
@@ -1806,7 +1954,7 @@ index 6624398..0d52752 100644
              int64_t src0_cur_start = (ith * ne01) / nth;
              int64_t src0_cur_end   = ((ith + 1) * ne01) / nth;
  
-@@ -4896,7 +4979,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4896,7 +4992,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                  return;
              }
  
@@ -1815,7 +1963,7 @@ index 6624398..0d52752 100644
                  struct mmid_row_mapping row_mapping = MMID_MATRIX_ROW(cur_a, ir1);
  
                  const int id = row_mapping.i1;  // selected expert index
-@@ -4914,6 +4997,51 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4914,6 +5010,51 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                      src0_cur + src0_cur_start * nb01, src1_col, 1, src0_cur_end - src0_cur_start);
              }
          }
@@ -1867,7 +2015,7 @@ index 6624398..0d52752 100644
  #undef MMID_MATRIX_ROW
      }
  
-@@ -4924,8 +5052,195 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4924,8 +5065,195 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
      }
  };
  
@@ -2063,7 +2211,7 @@ index 6624398..0d52752 100644
  static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(const struct ggml_tensor * cur) {
      // instance for Q1_0
      static const ggml::cpu::repack::tensor_traits<block_q1_0, 4, 4, GGML_TYPE_Q8_0> q1_0_4x4_q8_0;
-@@ -5019,12 +5334,20 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
+@@ -5019,12 +5347,20 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
      } else if (cur->type == GGML_TYPE_Q4_K) {
          if (ggml_cpu_has_avx2()) {
              if (cur->ne[1] % 8 == 0) {
@@ -2084,7 +2232,7 @@ index 6624398..0d52752 100644
              }
          }
          if (ggml_cpu_has_neon() && ggml_cpu_has_dotprod()) {
-@@ -5163,7 +5486,17 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
+@@ -5163,7 +5499,28 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
  }
  
  static enum ggml_status ggml_backend_cpu_repack_buffer_init_tensor(ggml_backend_buffer_t buffer, struct ggml_tensor * tensor) {
@@ -2092,8 +2240,19 @@ index 6624398..0d52752 100644
 +    const ggml::cpu::tensor_traits * traits = ggml_repack_get_optimal_repack_type(tensor);
 +#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
 +    const char * dual_env = getenv("GGML_CPU_DUAL_Q4K");
-+    const bool use_dual = !dual_env || atoi(dual_env) != 0;
-+    if (use_dual && traits == ggml_repack_q4_K_8x8_traits()) {
++    bool use_dual = traits == ggml_repack_q4_K_8x8_traits();
++    if (use_dual && dual_env) {
++        if (strcmp(dual_env, "0") == 0 || strcmp(dual_env, "off") == 0) {
++            use_dual = false;
++        } else if (strcmp(dual_env, "1") != 0 && strcmp(dual_env, "on") != 0) {
++            const size_t row_bytes = ggml_row_size(tensor->type, tensor->ne[0]);
++            use_dual = ggml_repack_dual_reserve(ggml_nrows(tensor) * GGML_PAD(row_bytes, 64) + 64);
++        }
++    } else if (use_dual) {
++        const size_t row_bytes = ggml_row_size(tensor->type, tensor->ne[0]);
++        use_dual = ggml_repack_dual_reserve(ggml_nrows(tensor) * GGML_PAD(row_bytes, 64) + 64);
++    }
++    if (use_dual) {
 +        tensor->extra = new ggml::cpu::repack::q4_K_8x8_dual_traits();
 +    } else
 +#endif
@@ -2103,7 +2262,7 @@ index 6624398..0d52752 100644
  
      GGML_UNUSED(buffer);
      return GGML_STATUS_SUCCESS;
-@@ -5178,6 +5511,11 @@ static void ggml_backend_cpu_repack_buffer_set_tensor(ggml_backend_buffer_t buff
+@@ -5178,6 +5535,11 @@ static void ggml_backend_cpu_repack_buffer_set_tensor(ggml_backend_buffer_t buff
      auto OK            = tensor_traits->repack(tensor, data, size);
  
      GGML_ASSERT(OK == 0);

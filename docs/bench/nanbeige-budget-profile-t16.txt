@@ -1,0 +1,20 @@
+| model                          |       size |     params | backend    | threads |  fa |         lm |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | --: | ---------: | --------------: | -------------------: |
+| nanbeige ?B Q4_K - Medium      |   2.60 GiB |     4.17 B | CPU        |      16 |   1 |       none |             tg8 |         12.99 ± 0.00 |
+
+[opprof] 8 graphs, 0.609 s total
+[opprof] op                     src0        calls        ms       % GB/s(src0)   compute  us/call
+[opprof] MUL_MAT                q4_K         1408     361.2   59.4%      59.69    351.4ms    256.5
+[opprof] MUL_MAT                q6_K          808     172.0   28.3%      56.55    158.7ms    212.9
+[opprof] MUL_MAT                q5_K          192      41.7    6.9%      55.19     36.1ms    217.2
+[opprof] MUL_MAT                q8_0           64      17.2    2.8%      57.54     15.1ms    268.6
+[opprof] RMS_NORM               f32           720       3.6    0.6%       2.46      2.9ms      5.0
+[opprof] GLU                    f32           352       3.4    0.6%       4.47      2.8ms      9.6
+[opprof] FLASH_ATTN_EXT         f32           352       3.2    0.5%       2.70      2.5ms      9.1
+[opprof] ROPE                   f32           704       2.7    0.4%       3.70      1.2ms      3.9
+[opprof] ADD                    f32           704       2.3    0.4%       3.74      0.7ms      3.3
+[opprof] SET_ROWS               f32           704       1.1    0.2%       2.70      0.5ms      1.5
+[opprof] GET_ROWS               f32            16       0.1    0.0%       3.28      0.0ms      3.8
+[opprof] GET_ROWS               q6_K            8       0.0    0.0%   71265.17      0.0ms      5.9
+
+build: 09c5a12 (3)

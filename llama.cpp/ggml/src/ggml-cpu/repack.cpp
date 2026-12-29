@@ -16,6 +16,7 @@
 #include <cassert>
 #include <cstdio>  // for GGML_ASSERT
 #include <cstdlib> // for getenv (MUL_MAT_ID A/B switch)
+#include <atomic>
 #include <vector>
 
 #include "repack.h"
@@ -46,6 +47,18 @@ extern "C" long g_opprof_mmid_repack;
 static int ggml_repack_env_int(const char * name, int default_value) {
     const char * value = getenv(name);
     return value ? atoi(value) : default_value;
+}
+
+static std::atomic<size_t> g_repack_dual_bytes_used { 0 };
+
+static bool ggml_repack_dual_reserve(size_t bytes) {
+    size_t current = g_repack_dual_bytes_used.load(std::memory_order_relaxed);
+    while (current + bytes <= (size_t) ggml_repack_env_int("GGML_Q4K_DUAL_BUDGET_MB", 1536) * 1024 * 1024) {
+        if (g_repack_dual_bytes_used.compare_exchange_weak(current, current + bytes, std::memory_order_relaxed)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static inline int nearest_int(float fval) {
@@ -5489,8 +5502,19 @@ static enum ggml_status ggml_backend_cpu_repack_buffer_init_tensor(ggml_backend_
     const ggml::cpu::tensor_traits * traits = ggml_repack_get_optimal_repack_type(tensor);
 #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
     const char * dual_env = getenv("GGML_CPU_DUAL_Q4K");
-    const bool use_dual = !dual_env || atoi(dual_env) != 0;
-    if (use_dual && traits == ggml_repack_q4_K_8x8_traits()) {
+    bool use_dual = traits == ggml_repack_q4_K_8x8_traits();
+    if (use_dual && dual_env) {
+        if (strcmp(dual_env, "0") == 0 || strcmp(dual_env, "off") == 0) {
+            use_dual = false;
+        } else if (strcmp(dual_env, "1") != 0 && strcmp(dual_env, "on") != 0) {
+            const size_t row_bytes = ggml_row_size(tensor->type, tensor->ne[0]);
+            use_dual = ggml_repack_dual_reserve(ggml_nrows(tensor) * GGML_PAD(row_bytes, 64) + 64);
+        }
+    } else if (use_dual) {
+        const size_t row_bytes = ggml_row_size(tensor->type, tensor->ne[0]);
+        use_dual = ggml_repack_dual_reserve(ggml_nrows(tensor) * GGML_PAD(row_bytes, 64) + 64);
+    }
+    if (use_dual) {
         tensor->extra = new ggml::cpu::repack::q4_K_8x8_dual_traits();
     } else
 #endif
