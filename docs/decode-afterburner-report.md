@@ -273,6 +273,21 @@ q4_K 的 MoE 调用已全部走原布局；`generic=52` 是 q6_K 的原有 gener
   （有 AVX-VNNI 内核时）；
 - `GGML_CPU_DUAL_Q4K=1`：不限额，给愿意付内存的机器保留原来的峰值速度。
 
+**紧内存模型要手动收紧预算**：1.5 GiB 是硬上限，但不是“机器一定还有这么多余量”的保证。
+Qwen3.6-35B-A3B、其它 30B 级 Q4 模型在 32 GiB 机器上经常已经接近内存上限，额外的
+1.5 GiB 仍可能把本来刚好能塞下的模型推爆。工具**不会自动探测剩余内存/自动缩减预算**
+（不做自动护栏）；加载这类模型前，应按模型文件和计划使用的 KV 上下文手动设置：
+
+```powershell
+# 越接近内存上限，预算越小；最安全是完全关闭
+$env:GGML_Q4K_DUAL_BUDGET_MB = '256'   # 或 '0'
+$env:GGML_CPU_DUAL_Q4K = '0'           # 零额外权重内存，走 VNNI 单布局
+```
+
+例如 32 GiB 机器上的 30B Q4（约 18–20 GiB 权重）建议从 `GGML_Q4K_DUAL_BUDGET_MB=256`
+或 `0` 起步，并预留 KV cache / 计算缓冲区。显式设置 `GGML_Q4K_DUAL_BUDGET_MB` 时以用户
+配置为准；`GGML_CPU_DUAL_Q4K=0/1` 也优先生效。
+
 ### 6-B.2 AVX-VNNI 单布局内核
 
 新增 `ggml_gemv_q4_K_8x8_q8_K_vnni()`（`ggml/src/ggml-cpu/arch/x86/repack.cpp`），

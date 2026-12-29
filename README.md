@@ -80,6 +80,8 @@ bash scripts/verify-tree.sh
 > Qwen3.5-2B Q4 `tg128 @t16` 冷态 **43.05 t/s**（官方默认 35.97），达到 40 t/s 目标。
 > MiniCPM5-15B-A2.5B Q4 `tg128 @t16` **22.86 -> 29.39 t/s（+28.6%，默认 1.5 GiB 预算）**，`pp512` 137.15 -> 159.42 t/s。
 > 双布局默认有 **1.5 GiB 额外内存预算**；超出预算的张量走单份 repacked 权重的 AVX-VNNI GEMV。
+> **紧内存模型请手动收紧预算**：30B 级 Q4 在 32 GiB 机器上接近上限时，设
+> `GGML_Q4K_DUAL_BUDGET_MB=256` 或 `0`（或 `GGML_CPU_DUAL_Q4K=0`）；工具不自动探测剩余内存。
 > 要零额外权重内存，设 `GGML_CPU_DUAL_Q4K=0`（Qwen 约 38.8 t/s、Nanbeige 约 12.6 t/s）。
 > 数据、正确性回归和复现命令见 [docs/decode-afterburner-report.md](docs/decode-afterburner-report.md)；
 > 更早的 `b13792`/Xeon 与多模型记录见 [docs/cpu-model-benchmarks.md](docs/cpu-model-benchmarks.md)。
