@@ -3422,7 +3422,8 @@ void ggml_vec_dot_iq3_xxs_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const 
 
 #if defined(__AVX2__)
 
-    const uint64_t * signs64 = (const uint64_t *)keven_signs_q2xs;
+    const volatile uint64_t * signs64 = (const volatile uint64_t *)keven_signs_q2xs;
+    const volatile uint32_t * grid32 = (const volatile uint32_t *)iq3xxs_grid;
 
     uint32_t aux32[2];
 
@@ -3437,11 +3438,11 @@ void ggml_vec_dot_iq3_xxs_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const 
         for (int ib32 = 0; ib32 < QK_K/32; ib32 += 2) {
             const __m256i q8_1 = _mm256_loadu_si256((const __m256i *)q8); q8 += 32;
             const __m256i q8_2 = _mm256_loadu_si256((const __m256i *)q8); q8 += 32;
-            const __m256i q2_1 = _mm256_set_epi32(iq3xxs_grid[q3[7]], iq3xxs_grid[q3[6]], iq3xxs_grid[q3[5]], iq3xxs_grid[q3[4]],
-                                                  iq3xxs_grid[q3[3]], iq3xxs_grid[q3[2]], iq3xxs_grid[q3[1]], iq3xxs_grid[q3[0]]);
+            const __m256i q2_1 = _mm256_set_epi32(grid32[q3[7]], grid32[q3[6]], grid32[q3[5]], grid32[q3[4]],
+                                                  grid32[q3[3]], grid32[q3[2]], grid32[q3[1]], grid32[q3[0]]);
             q3 += 8;
-            const __m256i q2_2 = _mm256_set_epi32(iq3xxs_grid[q3[7]], iq3xxs_grid[q3[6]], iq3xxs_grid[q3[5]], iq3xxs_grid[q3[4]],
-                                                  iq3xxs_grid[q3[3]], iq3xxs_grid[q3[2]], iq3xxs_grid[q3[1]], iq3xxs_grid[q3[0]]);
+            const __m256i q2_2 = _mm256_set_epi32(grid32[q3[7]], grid32[q3[6]], grid32[q3[5]], grid32[q3[4]],
+                                                  grid32[q3[3]], grid32[q3[2]], grid32[q3[1]], grid32[q3[0]]);
             q3 += 8;
             memcpy(aux32, gas, 8); gas += 8;
             const __m256i s2_1 = _mm256_set_epi64x(signs64[(aux32[0] >> 21) & 127], signs64[(aux32[0] >> 14) & 127],
@@ -3566,6 +3567,7 @@ void ggml_vec_dot_iq3_s_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const vo
     } index_t;
 
     index_t idx;
+    const volatile uint32_t * grid32 = (const volatile uint32_t *) iq3s_grid;
 
     __m256 accumf = _mm256_setzero_ps();
     for (int i = 0; i < nb; ++i) {
@@ -3591,12 +3593,12 @@ void ggml_vec_dot_iq3_s_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const vo
             //const __m256i q2_1 = _mm256_i32gather_epi32((const int *)iq3s_grid, idx.vec[0], 4);
             //const __m256i q2_2 = _mm256_i32gather_epi32((const int *)iq3s_grid, idx.vec[1], 4);
             const __m256i q2_1 = _mm256_set_epi32(
-                    iq3s_grid[idx.index[7]], iq3s_grid[idx.index[6]], iq3s_grid[idx.index[5]], iq3s_grid[idx.index[4]],
-                    iq3s_grid[idx.index[3]], iq3s_grid[idx.index[2]], iq3s_grid[idx.index[1]], iq3s_grid[idx.index[0]]
+                    grid32[idx.index[7]], grid32[idx.index[6]], grid32[idx.index[5]], grid32[idx.index[4]],
+                    grid32[idx.index[3]], grid32[idx.index[2]], grid32[idx.index[1]], grid32[idx.index[0]]
             );
             const __m256i q2_2 = _mm256_set_epi32(
-                    iq3s_grid[idx.index[15]], iq3s_grid[idx.index[14]], iq3s_grid[idx.index[13]], iq3s_grid[idx.index[12]],
-                    iq3s_grid[idx.index[11]], iq3s_grid[idx.index[10]], iq3s_grid[idx.index[ 9]], iq3s_grid[idx.index[ 8]]
+                    grid32[idx.index[15]], grid32[idx.index[14]], grid32[idx.index[13]], grid32[idx.index[12]],
+                    grid32[idx.index[11]], grid32[idx.index[10]], grid32[idx.index[ 9]], grid32[idx.index[ 8]]
             );
 
             __m256i aux256 = _mm256_set1_epi32(signs[0] | (signs[1] << 16));

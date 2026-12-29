@@ -89,3 +89,27 @@ llama-bench.exe -m D:\models\Qwen3.6-35B-A3B\Qwen3.6-35B-A3B-UD-IQ2_M.gguf `
 
 原始输出：`docs/bench/final-qwen36-iq2fix-sweep.txt`、`final-qwen36-iq2fix-t16-r3.txt`、
 `qwen36-ab-msvc-t16.txt`、`qwen36-ab-baseline-t16.txt`。
+
+## 6. IQ3 复用：目标达成，超过官方基线
+
+IQ2_XXS 修好后，`MUL_MAT_ID iq3_xxs` 成为剩余最大单项（约 16% 时间），它的 AVX2 内核
+同样用 `_mm256_set_epi32(iq3xxs_grid[...])` 拼 8 个 grid 值，clang 也会合成
+`vpgatherdq`。按同一招把 `iq3xxs_grid` / `iq3s_grid` 指针标为 `volatile`，并给
+`signs64` 也加同样的处理；不改 IQ3 的数学、不增加权重内存。
+
+完整命令：`llama-bench -lm none -fa on -p 512 -n 128 -t 16 -r 3`
+（Intel Core Ultra 7 155H，32 GiB）。ABBA 交错两对结果：
+
+| 顺序 | afterburner tg128 | 官方 nightly tg128 |
+|---|---:|---:|
+| A 后 B（先 afterburner，后官方） | **20.58 ± 0.58** | 18.70 ± 0.16 |
+| 反序（先官方，后 afterburner） | **22.67 ± 0.02** | 19.69 ± 0.67 |
+
+两者都超过官方；也超过用户原报告里的官方基线 **20.11 ± 0.26**（afterburner 两轮为
+20.58 和 22.67）。同批 pp512 为 112.37 vs 112.83、109.44 vs 114.48，基本持平/略低，
+不把 prefill 算作收益。测得波动较大（本机同配置 19～22.7 都有出现），结论以 ABBA
+相对关系为准。原始输出：`docs/bench/final2-qwen36-*.txt`。
+
+正确性：IQ3 修复后再次跑 `-b 1` perplexity logits，SHA256 仍为
+`5a0813ccdc1cebd9362eaaa68dc9496a...`，与 IQ2 修复前/后完全一致；PPL 仍是 12.9552。
+这三处 `volatile` 都只影响 clang 的 load 合并，不改任何数值。

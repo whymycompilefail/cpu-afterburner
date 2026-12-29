@@ -311,7 +311,7 @@ prefill 仍走原来的 repacked GEMM；只在 decode 的 GEMV 选择新内核�
 59.69 / 55.32 GB/s，说明走的是原始行快路径）；MiniCPM5 只复制预算内的张量，默认结果为
 **29.39 t/s（+28.6%）**，同时把最坏额外内存从 6.55 GiB 压到 1.5 GiB。
 
-## 6-C. IQ2_XXS decode：修复 clang 的 vpgatherdq（2026-12-29 晚追加）
+## 6-C. IQ2/IQ3 decode：修复 clang 的 vpgatherdq，超过 Qwen3.6 IQ2_M 官方基线（2026-12-29 深夜追加）
 
 用户实测的 Qwen3.6-35B-A3B UD-IQ2_M（10.72 GiB）里，afterburner 原来 decode 16.62 t/s，
 官方 nightly 20.11 t/s。该模型 IQ2_XXS 占 48.1% 字节，是这轮先优化的对象。
@@ -323,8 +323,16 @@ prefill 仍走原来的 repacked GEMM；只在 decode 的 GEMV 选择新内核�
 t16 的 r3 复测为 **18.46 ± 0.51 t/s**。修复前后 logits 逐字节相同
 （SHA `5a0813ccdc1cebd9362eaaa6...`），只改速度不改数值。
 
-同一处理也应用到 IQ2_XS / IQ2_S 的 grid 读取；IQ3 暂未改。仍差官方 t16 约 8%，
-剩下部分预计要从 IQ3（占 33.0%）和其他 q5_K/q6_K 路径继续找。
+同一处理也应用到 IQ2_XS / IQ2_S 的 grid 读取；随后 IQ3_XXS / IQ3_S 也按同一招修了
+grid 和 sign 表读取（`iq3xxs_grid` / `iq3s_grid`）。完成后同批 ABBA
+`-p512 -n128 -t16 -r3`：
+
+- 先 afterburner 后官方：**20.58 ± 0.58 vs 18.70 ± 0.16 t/s**
+- 反序：官方 19.69 ± 0.67 vs **afterburner 22.67 ± 0.02 t/s**
+
+两种顺序都超过官方，也都超过原报告里的官方基线 **20.11 ± 0.26 t/s**。
+同批 pp512 约 109–112 vs 113–114（持平/略低，不算收益）；修复前/后 IQ3 的 logits
+也逐字节相同（PPL 12.9552）。测量波动较大，按 ABBA 相对关系下结论。
 完整过程、MSVC 对照和失败实验见
 [iq2-xxs-decode-optimization.md](iq2-xxs-decode-optimization.md)。
 

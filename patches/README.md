@@ -1,7 +1,7 @@
 # patch 说明
 
 ```
-cpu-afterburner.patch     28 files changed, 2326 insertions(+), 177 deletions(-)   154 KB
+cpu-afterburner.patch     28 files changed, 2337 insertions(+), 186 deletions(-)   158 KB
 ```
 
 > **源码已随仓库分发**（`llama.cpp/`，5,185 文件，不含上游 `docs/` 与 `models/`）。这份
@@ -174,7 +174,7 @@ pp256 整图 barrier 等待从 ~14% 降到 ~5%。数据与命令见 `docs/cpu-mo
 |---|---|
 | `ggml/src/ggml-cpu/repack.cpp` | Q4_K 8x8 tensor 在**默认 1.5 GiB 额外内存预算内**保存对齐的原始 Q4_K 行（`ggml_nrows()` 行，支持 3D 专家权重）；单 token `MUL_MAT` 和 `MUL_MAT_ID` 走原布局 `vec_dot_q4_K_q8_K`，prefill 仍走 repacked GEMM。开关 `GGML_CPU_DUAL_Q4K`（auto/0/1）、`GGML_Q4K_DUAL_BUDGET_MB`（默认 1536）、`GGML_Q4K_DUAL_CHUNK`（默认 16）、`GGML_Q4K_DUAL_MMID`（默认 1） |
 | `ggml/src/ggml-cpu/arch/x86/repack.cpp` | 新 AVX-VNNI `Q4_Kx8 × Q8_K` GEMV 内核：单份 repacked 权重不复制时也快于旧 AVX2 内核；`GGML_Q4K_VNNI=0` 可回退 A/B |
-| `ggml/src/ggml-cpu/arch/x86/quants.c` | IQ2_XXS / IQ2_XS / IQ2_S 的 AVX2 内核用 `volatile` grid 指针阻止 clang SLP 合成 `vpgatherdq`；Qwen3.6 IQ2_M t16 decode 16.62 -> **18.46 t/s**，logits 逐字节不变 |
+| `ggml/src/ggml-cpu/arch/x86/quants.c` | IQ2_XXS / IQ2_XS / IQ2_S 与 IQ3_XXS / IQ3_S 的 AVX2 内核用 `volatile` 表指针阻止 clang SLP 合成 `vpgatherdq`；Qwen3.6 IQ2_M t16 ABBA **20.58 / 22.67 t/s** vs 官方 18.70 / 19.69，logits 逐字节不变 |
 | `ggml/src/ggml-cpu/ops.cpp` | Gated DeltaNet 的单 token、`K=1`、单 seq F32 快路径：按状态行块（默认 16 行）动态领活，替代每线程固定一个 head；开关 `GGML_GDN_FAST`、`GGML_GDN_CHUNK` |
 
 原因：本机官方默认 repack 路径上 Q4_K GEMV 只有约 37 GB/s，而原布局 `vec_dot_q4_K_q8_K`
@@ -193,8 +193,9 @@ MiniCPM5 全额双布局与 `--no-repack` 逐 logits 相同（PPL 7.1170）；�
 差异只来自部分专家改用无损的 repacked VNNI 布局（浮点求和顺序）。
 额外内存：默认最多 1.5 GiB；`GGML_CPU_DUAL_Q4K=0` 为零额外权重内存，走 VNNI 单布局
 （Qwen 约 38.8 t/s、Nanbeige 约 12.6 t/s、MiniCPM5 约 27.0 t/s）。
-IQ2_XXS 的 clang gather 修复：Qwen3.6-35B-A3B IQ2_M t16 decode 16.62 -> 18.46 t/s
-（t8 16.37 已略超官方 15.90）；完整数据见 `docs/iq2-xxs-decode-optimization.md`。
+IQ2/IQ3 的 clang gather 修复：Qwen3.6-35B-A3B IQ2_M t16 decode ABBA
+**20.58 / 22.67 t/s** vs 官方 18.70 / 19.69，超过原报告基线 20.11；完整数据见
+`docs/iq2-xxs-decode-optimization.md`。
 详见 `docs/decode-afterburner-report.md`。
 
 生命周期修复（2026-12-29）：双布局对象现在登记在所属 repack buffer 上，`free_buffer` 时
