@@ -1,0 +1,28 @@
+| model                          |       size |     params | backend    | threads |  fa |         lm |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | --: | ---------: | --------------: | -------------------: |
+| qwen35 2B Q4_K - Medium        |   1.18 GiB |     1.88 B | CPU        |      16 |   1 |       none |            tg64 |         39.99 ± 0.00 |
+
+[opprof] 64 graphs, 1.568 s total
+[opprof] op                     src0        calls        ms       % GB/s(src0)   compute  us/call
+[opprof] MUL_MAT                q6_K         1088     584.0   37.2%      59.67    550.1ms    536.8
+[opprof] MUL_MAT                q4_K         6272     581.9   37.1%      56.56    549.1ms     92.8
+[opprof] MUL_MAT                q5_K         2304     238.8   15.2%      55.65    211.0ms    103.6
+[opprof] CPY                    f32          6912      36.3    2.3%      36.91     21.5ms      5.3
+[opprof] GATED_DELTA_NET        f32          1152      33.1    2.1%       0.29     29.3ms     28.7
+[opprof] RMS_NORM               f32          7360      19.1    1.2%       3.18      9.8ms      2.6
+[opprof] UNARY                  f32          4992      11.8    0.8%       3.70      6.2ms      2.4
+[opprof] ADD                    f32          4224       8.7    0.6%       2.91      2.0ms      2.1
+[opprof] MUL_MAT                q8_0         2304       8.6    0.5%       9.37      5.4ms      3.7
+[opprof] GLU                    f32          1536       8.0    0.5%       4.70      6.1ms      5.2
+[opprof] CONCAT                 f32          1152       7.5    0.5%      11.40      3.5ms      6.5
+[opprof] SSM_CONV               f32          1152       5.6    0.4%      20.30      3.2ms      4.8
+[opprof] FLASH_ATTN_EXT         f32           384       5.0    0.3%       0.63      4.2ms     13.0
+[opprof] FILL                   f32          2304       4.7    0.3%       4.29      2.0ms      2.0
+[opprof] GET_ROWS               f32          2432       4.3    0.3%     300.08      1.8ms      1.8
+[opprof] MUL                    f32          2688       3.7    0.2%       3.42      0.5ms      1.4
+[opprof] ROPE                   f32           768       3.3    0.2%       1.20      1.9ms      4.3
+[opprof] SCALE                  f32          2304       2.7    0.2%       7.02      0.3ms      1.2
+[opprof] SET_ROWS               f32           768       1.0    0.1%       1.56      0.4ms      1.3
+[opprof] GET_ROWS               q6_K           64       0.2    0.0%  112655.55      0.2ms      3.7
+
+build: aa17882 (2)

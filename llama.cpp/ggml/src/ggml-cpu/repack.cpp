@@ -16,8 +16,10 @@
 #include <cassert>
 #include <cstdio>  // for GGML_ASSERT
 #include <cstdlib> // for getenv (MUL_MAT_ID A/B switch)
+#include <vector>
 
 #include "repack.h"
+#include "quants.h"
 
 // MUL_MAT_ID split strategy, chosen at COMPILE time on purpose.
 //
@@ -40,6 +42,11 @@ extern "C" long g_opprof_mmid_repack;
 #endif
 
 #define UNUSED GGML_UNUSED
+
+static int ggml_repack_env_int(const char * name, int default_value) {
+    const char * value = getenv(name);
+    return value ? atoi(value) : default_value;
+}
 
 static inline int nearest_int(float fval) {
     assert(fabsf(fval) <= 4194303.f);
@@ -4569,6 +4576,7 @@ class tensor_traits_base : public ggml::cpu::tensor_traits {
 };
 
 template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PARAM_TYPE> class tensor_traits : public tensor_traits_base {
+  public:
 
     bool work_size(int /* n_threads */, const struct ggml_tensor * op, size_t & size) override {
         // not realy a GGML_TYPE_Q8_0 but same size.
@@ -4727,11 +4735,11 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
         // disable for NUMA
         const bool disable_chunking = ggml_is_numa();
 
-        // Finer dynamic chunks for prefill GEMM cut the barrier wait on heterogeneous
-        // cores (q4_K prefill showed max/median thread spread ~1.15 at 4x chunks).
-        // Decode (GEMV, 1 token) keeps 4x: its chunks are tiny and already bandwidth bound.
+        // Finer dynamic chunks cut the barrier wait on heterogeneous cores.
+        // Both GEMM and GEMV need this: the slowest thread sets the node latency,
+        // and 4x chunks leaves a long tail on P/E hybrid CPUs.
         const int64_t nr0 = ggml_nrows(op->src[0]);
-        const int     mm_chunks_per_thread = ne11 > 3 ? 16 : 4;
+        static const int mm_chunks_per_thread = ggml_repack_env_int("GGML_MM_CHUNKS", 16);
 
         int     nth_scaled  = nth * mm_chunks_per_thread;
         int64_t chunk_size0 = (nr0 + nth_scaled - 1) / nth_scaled;
@@ -5044,7 +5052,110 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
     }
 };
 
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+// Keep the original Q4_K rows for decode. The repacked layout wins for GEMM,
+// but the AVX2 8x8 GEMV is much slower than vec_dot_q4_K_q8_K on x86.
+class q4_K_8x8_dual_traits : public tensor_traits<block_q4_K, 8, 8, GGML_TYPE_Q8_K> {
+    std::vector<uint8_t> original_storage;
+    uint8_t *            original_aligned = nullptr;
+    size_t              original_row_stride = 0;
+
+    void forward_mul_mat_original(ggml_compute_params * params, ggml_tensor * op) {
+        const ggml_tensor * src0 = op->src[0];
+        const ggml_tensor * src1 = op->src[1];
+        ggml_tensor *       dst  = op;
+
+        const int ith = params->ith;
+        const int nth = params->nth;
+        const int64_t ne00 = src0->ne[0];
+        const int64_t ne01 = src0->ne[1];
+
+        GGML_ASSERT(src1->type == GGML_TYPE_F32);
+        GGML_ASSERT(src1->ne[0] == ne00);
+        GGML_ASSERT(src1->ne[1] == 1 && src1->ne[2] == 1 && src1->ne[3] == 1);
+        GGML_ASSERT(ne00 % QK_K == 0);
+
+        const size_t row_size_q8 = sizeof(block_q8_K) * (ne00 / QK_K);
+        GGML_ASSERT(params->wsize >= row_size_q8);
+        GGML_ASSERT(original_aligned != nullptr);
+
+        // Quantize the activation once in parallel. Each thread owns whole Q8_K blocks.
+        const int64_t n_blocks = ne00 / QK_K;
+        const int64_t b0 = (int64_t) ith * n_blocks / nth;
+        const int64_t b1 = (int64_t) (ith + 1) * n_blocks / nth;
+        if (b1 > b0) {
+            const auto from_float = ggml_get_type_traits_cpu(GGML_TYPE_Q8_K)->from_float;
+            from_float((const float *) src1->data + b0 * QK_K,
+                       (char *) params->wdata + b0 * sizeof(block_q8_K),
+                       (b1 - b0) * QK_K);
+        }
+
+        static const int64_t chunk_size = ggml_repack_env_int("GGML_Q4K_DUAL_CHUNK", 16);
+        const int64_t n_chunks = (ne01 + chunk_size - 1) / chunk_size;
+
+        if (ith == 0) {
+            ggml_threadpool_chunk_set(params->threadpool, nth);
+        }
+        ggml_barrier(params->threadpool);
+
+        int64_t current_chunk = ith;
+        while (current_chunk < n_chunks) {
+            const int64_t row0 = current_chunk * chunk_size;
+            const int64_t row1 = MIN(row0 + chunk_size, ne01);
+
+            for (int64_t row = row0; row < row1; ++row) {
+                float * out = (float *) ((char *) dst->data + row * dst->nb[0]);
+                ggml_vec_dot_q4_K_q8_K(ne00, out, 0,
+                                       original_aligned + row * original_row_stride, 0,
+                                       params->wdata, 0, 1);
+            }
+
+            if (nth >= n_chunks) {
+                break;
+            }
+            current_chunk = ggml_threadpool_chunk_add(params->threadpool, 1);
+        }
+    }
+
+  public:
+    void save_original(const ggml_tensor * tensor, const void * data, size_t size) {
+        const size_t row_bytes = ggml_row_size(tensor->type, tensor->ne[0]);
+        const size_t rows      = tensor->ne[1];
+        GGML_ASSERT(size == rows * row_bytes);
+
+        original_row_stride = GGML_PAD(row_bytes, 64);
+        original_storage.resize(rows * original_row_stride + 64);
+        const uintptr_t addr = (uintptr_t) original_storage.data();
+        original_aligned = original_storage.data() + ((64 - (addr % 64)) % 64);
+        for (size_t row = 0; row < rows; ++row) {
+            std::memcpy(original_aligned + row * original_row_stride,
+                        (const char *) data + row * row_bytes, row_bytes);
+        }
+    }
+
+    bool compute_forward(ggml_compute_params * params, ggml_tensor * op) override {
+        if (op->op == GGML_OP_MUL_MAT &&
+            original_aligned != nullptr &&
+            op->src[1]->type == GGML_TYPE_F32 &&
+            op->src[1]->ne[1] == 1 && op->src[1]->ne[2] == 1 && op->src[1]->ne[3] == 1 &&
+            op->src[0]->ne[2] == 1 && op->src[0]->ne[3] == 1 &&
+            op->src[2] == nullptr) {
+            forward_mul_mat_original(params, op);
+            return true;
+        }
+        return tensor_traits<block_q4_K, 8, 8, GGML_TYPE_Q8_K>::compute_forward(params, op);
+    }
+};
+#endif
+
 }  // namespace ggml::cpu::repack
+
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+static const ggml::cpu::repack::tensor_traits<block_q4_K, 8, 8, GGML_TYPE_Q8_K> * ggml_repack_q4_K_8x8_traits() {
+    static const ggml::cpu::repack::tensor_traits<block_q4_K, 8, 8, GGML_TYPE_Q8_K> traits;
+    return &traits;
+}
+#endif
 
 static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(const struct ggml_tensor * cur) {
     // instance for Q1_0
@@ -5139,12 +5250,20 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
     } else if (cur->type == GGML_TYPE_Q4_K) {
         if (ggml_cpu_has_avx2()) {
             if (cur->ne[1] % 8 == 0) {
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+                return ggml_repack_q4_K_8x8_traits();
+#else
                 return &q4_K_8x8_q8_K;
+#endif
             }
         }
         if (ggml_cpu_has_neon() && ggml_cpu_has_matmul_int8()) {
             if (cur->ne[1] % 8 == 0) {
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+                return ggml_repack_q4_K_8x8_traits();
+#else
                 return &q4_K_8x8_q8_K;
+#endif
             }
         }
         if (ggml_cpu_has_neon() && ggml_cpu_has_dotprod()) {
@@ -5283,7 +5402,17 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
 }
 
 static enum ggml_status ggml_backend_cpu_repack_buffer_init_tensor(ggml_backend_buffer_t buffer, struct ggml_tensor * tensor) {
-    tensor->extra = (void *) const_cast<ggml::cpu::tensor_traits *>(ggml_repack_get_optimal_repack_type(tensor));
+    const ggml::cpu::tensor_traits * traits = ggml_repack_get_optimal_repack_type(tensor);
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+    const char * dual_env = getenv("GGML_CPU_DUAL_Q4K");
+    const bool use_dual = !dual_env || atoi(dual_env) != 0;
+    if (use_dual && traits == ggml_repack_q4_K_8x8_traits()) {
+        tensor->extra = new ggml::cpu::repack::q4_K_8x8_dual_traits();
+    } else
+#endif
+    {
+        tensor->extra = (void *) const_cast<ggml::cpu::tensor_traits *>(traits);
+    }
 
     GGML_UNUSED(buffer);
     return GGML_STATUS_SUCCESS;
@@ -5298,6 +5427,11 @@ static void ggml_backend_cpu_repack_buffer_set_tensor(ggml_backend_buffer_t buff
     auto OK            = tensor_traits->repack(tensor, data, size);
 
     GGML_ASSERT(OK == 0);
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+    if (auto * dual = dynamic_cast<ggml::cpu::repack::q4_K_8x8_dual_traits *>(tensor_traits)) {
+        dual->save_original(tensor, data, size);
+    }
+#endif
     GGML_UNUSED(buffer);
 }
 

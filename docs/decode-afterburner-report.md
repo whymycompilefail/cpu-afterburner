@@ -1,0 +1,265 @@
+# CPU decode 魔改结果：Nanbeige 3B Q4 与 Qwen3.5 2B Q4
+
+实施日期：2026-12-29。设计假设和淘汰标准先写在
+[decode-afterburner-plan.md](decode-afterburner-plan.md)，本文只记录落地代码、实测结果和边界。
+
+## 1. 结论
+
+| 目标 | 官方默认 `b13762` | afterburner | 结果 |
+|---|---:|---:|---:|
+| Nanbeige4.3-3B-Q4_K_M `tg128` @ t=16 | 10.34 t/s | **13.51 t/s** | **+30.7%** |
+| Nanbeige4.3-3B-Q4_K_M `tg128` @ t=18 | 10.79 t/s | **14.14 t/s** | **+31.0%** |
+| Nanbeige4.3-3B-Q4_K_M `pp512` @ t=16 | 96.03 t/s | **97.66 t/s** | **+1.7%**（不退化） |
+| Qwen3.5-2B-Q4_K_M `tg128` @ t=16（冷却后） | 35.97 t/s | **43.05 t/s** | **+19.7%**，高于 40 目标 |
+| Qwen3.5-2B-Q4_K_M `tg128` @ t=16，官方 `--repack 0` | 43.34 t/s | 43.05 t/s | **约持平（-0.7%）** |
+
+> `b13762` 的 commit 是 `5b90097e9`。本机 `D:\llama-official\bin` 中的官方
+> Windows CPU x64 预编译版即这一版。上面的“官方默认”和 afterburner 均用同一模型、同一线程数、
+> 同一命令 `-lm none -fa on -p 0 -n 128 -r 3`（`pp512` 用 `-p 512 -n 0 -r 2`）。
+> 数值是 ABBA 或交错冷却测量的结果，原始输出在 `docs/bench/final-*.txt`。
+
+**一句话机制**：官方默认给 Q4_K 权重启用的 CPU repack 布局，对 decode 的 Q4_K GEMV 是负优化
+（实测约 37 GB/s，而原布局 `vec_dot_q4_K_q8_K` 可达 55~61 GB/s）；但 prefill 的 Q4_K GEMM
+又确实需要 repack。afterburner 现在同时保留两份 CPU 权重：repacked 副本给 prefill，
+原始 Q4_K 行给单 token decode。模型文件、量化格式和公开 API 都不变。
+
+## 2. 测量环境
+
+| 项目 | 值 |
+|---|---|
+| CPU | Intel Core Ultra 7 155H，6P + 8E + 2LPE，16 核 22 线程，L3 24 MiB |
+| 内存 | 32 GiB LPDDR5X（8 x 4 GiB，CPUID/WMI 报 7467 MT/s） |
+| 系统 | Windows，当前电源方案“平衡” |
+| 编译器 | Clang 23.1.7，x86_64，`-march=native`（AVX2 / AVX-VNNI / FMA） |
+| 官方 | `D:\llama-official\bin`，b13762 / 5b90097e9，`ggml-cpu-alderlake.dll` |
+| 源码 | 本仓库 `llama.cpp/`：上游 `4ce0974` + `patches/cpu-afterburner.patch` + 本轮改动 |
+| 模型 A | `D:\models\Nanbeige4.3-3B-GGUF\Nanbeige4.3-3B-Q4_K_M.gguf`（2.60 GiB，4.17 B） |
+| 模型 B | `D:\models\Qwen3.5-2B\Qwen3.5-2B-Q4_K_M.gguf`（1.18 GiB，1.88 B） |
+
+注意：这台机器的绝对吞吐会随持续负载明显下降（Qwen 连续压测从约 43 掉到约 38~39 t/s）。
+因此 `final-qwen-*` 是在每次运行前空闲冷却 40 秒后测量；Nanbeige 的 ABBA 是同一连续批次。
+同一批次的官方/afterburner 对比是公平的；不要拿热态绝对值和冷态官方值混比。
+
+## 3. 从 profile 得出的根因
+
+### 3.1 Nanbeige：默认 repack 把 Q4_K decode 内核变慢了
+
+在本机对 Nanbeige 的 `tg128` 做 `GGML_OPPROF=1`（`-t 16`，优化前）：
+
+| 类型 | 占总时间 | 有效 src0 带宽 |
+|---|---:|---:|
+| Q4_K | 68.8% | **37.3 GB/s** |
+| Q6_K | 21.4% | 54.0 GB/s |
+| Q5_K | 5.4% | 50.4 GB/s |
+| Q8_0 | 2.0% | 57.5 GB/s |
+
+Q4_K 占三分之二以上时间，却只有其他类型约 2/3 的实得带宽。用 `--repack 0` 关闭全部 repack 后，
+Q4_K 读到 **55.1 GB/s**，`tg128` 从约 9.5 升到约 12.3 t/s；但 `pp512` 从约 95 掉到 73 t/s。
+结论：问题精确定位在 **Q4_K 的 repacked GEMV**，不是 DRAM 总带宽本身。
+
+关掉 repack 后的 Q4_K 走 `ggml_vec_dot_q4_K_q8_K`，它与 repack 8x8 内核的输出布局、求和顺序
+不同，但本身是上游已有、可信的路径。真正需要的是：prefill 继续用 repacked GEMM，decode 走原布局。
+
+### 3.2 Qwen3.5 2B：同样的 Q4_K 问题 + 线程 tail
+
+优化前本机 `GGML_OPPROF=1`（`-t 16`）：
+
+| 类型 | 占总时间 | 有效带宽 |
+|---|---:|---:|
+| Q6_K | 36.9% | 56.8 GB/s |
+| Q4_K | 36.8% | 53.8 GB/s |
+| Q5_K | 14.9% | 53.5 GB/s |
+| GATED_DELTA_NET | 3.3% | — |
+
+Qwen3.5 没有 MoE；它包含 24 个物理层，其中每 4 层有一个全注意力，其余是 Gated DeltaNet
+（状态 `S_v=128`、`H=16`、`K=1`、`T=1`、Q/K/V 为 F32）。Q/K/V 等投影的 Q4_K 权重在默认
+repack 下同样吃亏。repack 的 decode 分块原来每线程只有 4 块，在 P/E 混合核上尾延迟大：
+q5_K 的 barrier 等待一度占该算子 9.7%。
+
+Qwen 的 40 t/s 门槛对应每 token 约 50 GB/s 有效权重流量（1.28 GB 模型 / 25 ms）。
+decode 的 `MUL_MAT` 已经接近带宽上限，只能从“消除 q4_K repack 负优化、降低线程拖尾、
+减少小算子同步”三个方向拿。
+
+## 4. 最终落地的改动
+
+### 4.1 双布局 Q4_K CPU 权重（`ggml/src/ggml-cpu/repack.cpp`）
+
+- 对 x86 上会选中 `Q4_K 8x8` 的 tensor，repack 缓冲区仍按原流程写入 repacked 布局。
+- `ggml_backend_cpu_repack_buffer_set_tensor` 额外把原始 Q4_K 数据复制进这个 tensor 自己的原始副本；
+  副本按 64 字节对齐（行跨距 `GGML_PAD(row_bytes, 64)`），不修改 GGUF，也不改变量化值。
+- `q4_K_8x8_dual_traits` 重写 `compute_forward`：
+  - 当 `MUL_MAT` 且激活只有一个 token（`ne11==1 && ne12==1 && ne13==1`）、输入 F32、2D dense 时，
+    走自定义 decode 路径：线程合力量化激活为 Q8_K，再按 16 行一块抢活，对每一行调用
+    `ggml_vec_dot_q4_K_q8_K`，输出到原 dst；
+  - 否则调用原来的 repacked `tensor_traits::compute_forward`（prefill GEMM 完全不变）。
+- 额外内存：只对 Q4_K tensor 多一份原始权重。关闭开关：
+  `GGML_CPU_DUAL_Q4K=0`。
+- 双布局路径的 16 行分块可由 `GGML_Q4K_DUAL_CHUNK` 调整。
+
+### 4.2 更细的 repack decode/GEMV 分块（同一个文件）
+
+把 `tensor_traits::forward_mul_mat` 的动态工作块从
+`ne11 > 3 ? 16 : 4`（prefill 16、decode 4）改成统一 **16 块/线程**。
+这样 P 核/高频核做完一块后能继续抢活，而不是在 barrier 等 E 核/little 核。
+可用 `GGML_MM_CHUNKS` 临时扫参，默认 16。
+
+这在 Qwen 上单独把 `tg128` 从约 38.4 推到约 39.6 t/s；Nanbeige 的双布局 decode 本来就走
+自己的 16 行分块，但其他 repack 类型和 prefill 也统一受益。
+
+### 4.3 Gated DeltaNet 的 decode 行块并行（`ggml/src/ggml-cpu/ops.cpp`）
+
+新增 `ggml_compute_forward_gated_delta_net_decode_f32`，仅在以下条件使用：
+
+- `GATED_DELTA_NET` 的 `K==1`、`V->ne[2]==1`、`V->ne[3]==1`（单 token、单 seq decode）；
+- 不是 replay（`src[6]==nullptr`）、`Q` 类型为 F32、`S_v <= 256`。
+
+原来每个线程固定领一个 head（Qwen 的 H=16 正好 16 个单元），一个慢核就拉长整层；
+现在把每个 head 的状态行再切成 16 行一块，总共 H * ceil(S_v/16) 个单元，用同一个
+threadpool chunk 计数器动态领活。每个状态行在 L1 拷贝、scale、与 k/q 做点积、rank-1 更新后
+写回 state 输出，计算顺序与原实现的逐行顺序相同。
+
+实测 GDN 单节点从约 54 ms/64 graphs 降到约 33 ms/64 graphs；它把更多时间转移到随后的
+状态 CPY（跨核 cache 迁移），所以端到端净收益小于节点数字，约 0.2~0.4 t/s。它是纯收益且
+logits 与关闭快路径逐字节相同，因此保留。开关 `GGML_GDN_FAST=0`，块大小 `GGML_GDN_CHUNK`（默认 16）。
+
+## 5. 性能原始表
+
+### 5.1 Nanbeige（ABBA，`-r 3`，同批官方/afterburner）
+
+`tg128` t=16：
+
+| 轮次 | 官方 b13762 | afterburner |
+|---|---:|---:|
+| ABBA 1 | 10.43 ± 0.09 | 13.55 ± 0.04 |
+| ABBA 2 | 10.24 ± 0.06 | 13.47 ± 0.12 |
+| 平均 | **10.34** | **13.51**（+30.7%） |
+
+`tg128` t=18：
+
+| 轮次 | 官方 b13762 | afterburner |
+|---|---:|---:|
+| ABBA 1 | 10.91 ± 0.08 | 14.17 ± 0.06 |
+| ABBA 2 | 10.67 ± 0.02 | 14.10 ± 0.12 |
+| 平均 | **10.79** | **14.14**（+31.0%） |
+
+`pp512` t=16（`-r 2`）：官方 96.03 ± 0.28，afterburner **97.66 ± 0.38**（+1.7%）。
+这个结果说明双布局没有把 prefill 降回去（关闭 repack 而不做双布局时只有约 73 t/s）。
+
+### 5.2 Qwen3.5 2B（`-t 16`，每次运行前冷却 40 s）
+
+命令：`llama-bench -m <模型> -lm none -fa on -p 0 -n 128 -t 16 -r 3 -o md`。
+官方 `--repack 0` 作为“官方最好 decode 配置”的参照：
+
+| 轮次 | 官方默认 | 官方 `--repack 0` | afterburner |
+|---|---:|---:|---:|
+| 冷却轮 1 | 36.44 ± 0.15 | 43.11 ± 0.25 | **43.31 ± 0.20** |
+| 冷却轮 2 | 35.50 ± 0.55 | 43.57 ± 0.33 | **42.78 ± 0.19** |
+| 平均 | 35.97 | 43.34 | **43.05** |
+
+结论：
+
+- 对官方默认预编译版，afterburner **+19.7%**，达到并超过 40 t/s 的目标。
+- 官方只要手动加 `--repack 0` 也能达到约 43 t/s（这条路线我们承认，不把它藏掉）。
+  但那样会丢掉 prefill 的 repack GEMM，且不是官方默认行为；afterburner 的改动让默认行为
+  自动取两边之长。Qwen 上 afterburner 与官方 `--repack 0` 的 decode 差额在噪声内（约 -0.7%）。
+- 连续不冷却压测时 Qwen 会降到 38.4~39.6 t/s（热/频约束）；本机绝对 40+ 的测量需要冷态。
+  Nanbeige 的百分比是默认 vs 默认，并有 ABBA 两次同向。
+
+## 6. 正确性
+
+量化权重量化值、模型文件、API 均未改动；没有做跳过输出、缓存答案、动态改 benchmark 等操作。
+
+### 6.1 Nanbeige：双布局 vs 标准“只关闭 q4_K repack”的原始布局
+
+临时构建了一个只让 Q4_K 不参与 repack、其余量化类型保持原样的对照版本
+（仅用于验证，不是最终代码）。在 `docs/bench/ppl-input.txt` 上用
+`llama-perplexity -c 128 -b 1 -ub 1 -t 16 --chunks 1 --save-all-logits`：
+
+- 双布局构建与对照构建的 logits 文件大小均为 20,935,180 B，SHA256 **完全相同**
+  （`a6bd366503bd7c8e6f49...`）；
+- 两边最终 PPL 都为 **27.5039 ± 13.48178**（该小文本的 PPL 绝对值不重要，一致才重要）。
+
+### 6.2 Qwen3.5 2B：双布局 vs `--no-repack`，GDN 快路径 vs 关闭快路径
+
+同样 `-c 128 -b 1 -ub 1 --chunks 1 --save-all-logits`，文本 `docs/bench/ppl-input.txt`：
+
+- 最终构建默认（双布局）与 `--no-repack` 的 logits 文件均为 31,289,356 B，SHA256 完全相同
+  （`3dbc767f98809a5219664623...`），PPL 都是 **22.4201 ± 9.08746**；
+- `GGML_GDN_FAST=0`（原版 GDN）与默认（行块并行 GDN）的 logits 文件也逐字节相同，SHA256 同上；
+- 因此 Qwen 上两条新增路径在 b=1 下都是 bit-identical，不存在偷偷降低精度。
+
+**边界**：真实生成里，prefill batch 用 repacked GEMM、decode 切到原布局，两种合法浮点累加顺序
+可能让贪心 token 在极少数位置与“全 repack”官方不同（这与投机解码批量验证带来的分叉同类）。
+它是数值顺序差，不是输出错误；如要求与官方逐 token 一样，可用 `--no-repack` 路径做文本对照。
+
+## 7. 被淘汰的路线（按实测记录）
+
+| 路线 | 结果 | 处理 |
+|---|---|---|
+| 强制 Q4_K repacked GEMV 改走 generic 标量 | Nanbeige 7.46 t/s（比 9.5 慢） | 回滚 |
+| 全局跳过 q4_K repack | tg 12.45 / pp512 70 t/s（prefill 掉 26%） | 演化成双布局 |
+| Q4_K 两行共享激活的 AVX2 内核 | Qwen 37.61 t/s（比 39.5 慢） | 回滚（未留代码） |
+| 解码前预取下一行 8 条 cache line | Nanbeige 11.07 t/s（比 12.84 慢） | 回滚 |
+| decode repack chunk 32 | Qwen 39.10 t/s（比 16 的 39.57 慢） | 保持 16 |
+| 8 行 Q4_K 双布局 chunk | Qwen 38.32 t/s（比 16 行 39.57 慢） | 保持 16 |
+| GDN + 状态 CPY 融合，直接写 cache | GDN 约 33->61 ms/64 graphs，CPY 36->11 ms，合计无净收益 | 回滚 |
+| `-ffast-math -fno-finite-math-only` | Qwen 38.68 t/s，PPL 22.5140（变差） | 回滚 |
+| x86 强制 Q5_K/Q6_K 8x8 repack | Qwen 24.07 t/s（严重回退） | 回滚 |
+| CPU 亲和性 pin P/E/混合核 | 各组合都比 OS 调度慢 4~15% | 不启用 |
+| `--poll 0/100`、`--prio 2/3` | 无稳定收益 | 不改默认 |
+
+## 8. 复现
+
+构建（已有 `build-clang` 时只需增量）：
+
+```powershell
+cmake --build D:\cpu-afterburner\llama.cpp\build-clang --target ggml-cpu -j 16
+```
+
+从干净树构建：
+
+```bash
+cd /d/cpu-afterburner
+BUILD=/d/cpu-afterburner/llama.cpp/build-clang bash scripts/setup.sh
+```
+
+测量（用相同的官方/afterburner 参数）：
+
+```powershell
+$m = 'D:\models\Nanbeige4.3-3B-GGUF\Nanbeige4.3-3B-Q4_K_M.gguf'
+D:\cpu-afterburner\llama.cpp\build-clang\bin\llama-bench.exe -m $m -lm none -fa on -p 0 -n 128 -t 16 -r 3
+D:\llama-official\bin\llama-bench.exe -m $m -lm none -fa on -p 0 -n 128 -t 16 -r 3
+
+$q = 'D:\models\Qwen3.5-2B\Qwen3.5-2B-Q4_K_M.gguf'
+D:\cpu-afterburner\llama.cpp\build-clang\bin\llama-bench.exe -m $q -lm none -fa on -p 0 -n 128 -t 16 -r 3
+# 对 Qwen，可在同一份官方二进制上再测一次官方最好的 decode 配置：
+D:\llama-official\bin\llama-bench.exe -m $q -lm none -fa on -p 0 -n 128 -t 16 -r 3 --repack 0
+```
+
+回归：
+
+```powershell
+llama-perplexity.exe -m <模型> -f docs\bench\ppl-input.txt -c 128 -b 1 -ub 1 -t 16 `
+  --chunks 1 --save-all-logits <输出.bin>
+```
+
+环境开关：
+
+| 变量 | 默认 | 作用 |
+|---|---:|---|
+| `GGML_CPU_DUAL_Q4K` | 1 | 0 = 关闭双布局（回到上游 repack） |
+| `GGML_Q4K_DUAL_CHUNK` | 16 | 双布局 decode 每次领多少行 |
+| `GGML_MM_CHUNKS` | 16 | repack 路径每线程动态块数 |
+| `GGML_GDN_FAST` | 1 | 0 = 关闭 GDN 行块并行 |
+| `GGML_GDN_CHUNK` | 16 | GDN 每次领多少状态行 |
+
+本轮源码改动只有 `llama.cpp/ggml/src/ggml-cpu/repack.cpp` 和
+`llama.cpp/ggml/src/ggml-cpu/ops.cpp`（以及更新后的 patch 记录）。
+原始测量日志在 `docs/bench/final-*.txt`，模型文件和工作区外的模型路径不在仓库内。
+
+## 9. 还没做 / 可以继续的方向
+
+- Q4_K `vec_dot` 的 AVX-VNNI/AVX2 手写改版（本轮两行版失败，不代表单行 VNNI 没空间）；
+- Qwen 的 GDN 行块与 state CPY 做 **同一组线程** 的 cache-aware 融合（本轮尝试的通用融合无净收益）；
+- 对 Qwen3.5 的 MTP/自投机在真实生成上做收益评估（不混入 `llama-bench tg128` 的随机 token 口径）；
+- 把双布局策略推广到更多 GPU/CPU 后端或模型架构前，先检查内存上限和相应 GEMV/GEMM 内核。

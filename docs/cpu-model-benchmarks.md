@@ -9,6 +9,21 @@
 > 2026-12-29 起，**核心基准模型改为 Nanbeige4.3-3B-Q4_K_M**；下面 §0 是它对照官方 CPU
 > 预编译版的同批交替 A/B 数据，§2~§4 是此前多模型实验的历史记录。
 
+> **2026-12-29 晚追加**：本机换成 Ultra 7 155H 后，对 Nanbeige 和 Qwen3.5-2B 做了一轮
+> decode 魔改。完整原理、正确性（逐 logits）与被淘汰路线见
+> [decode-afterburner-report.md](decode-afterburner-report.md)。本轮核心数字（同机官方
+> `b13762` 默认 vs afterburner）：
+>
+> | 模型 | 口径 | 官方默认 | afterburner | 差异 |
+> |---|---|---:|---:|---:|
+> | Nanbeige4.3-3B-Q4_K_M | tg128 @t16 ABBA 平均 | 10.34 t/s | **13.51 t/s** | **+30.7%** |
+> | Nanbeige4.3-3B-Q4_K_M | pp512 @t16 | 96.03 t/s | **97.66 t/s** | +1.7% |
+> | Qwen3.5-2B-Q4_K_M | tg128 @t16 冷态（交错测量平均） | 35.97 t/s | **43.05 t/s** | **+19.7%** |
+>
+> Qwen 官方手动加 `--repack 0` 也能到 43.34 t/s，但会牺牲 prefill repack；
+> afterburner 让默认行为同时保留 repack prefill 和原布局 decode。本机 Qwen 连续压测
+> 不冷却时会降到 38~40 t/s，40+ 的绝对数字是冷却后结果（详见报告）。
+
 ## 0. 核心基准：Nanbeige4.3-3B-Q4_K_M vs 官方 CPU 预编译版
 
 | 项目 | 值 |

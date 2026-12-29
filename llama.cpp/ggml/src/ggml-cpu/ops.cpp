@@ -12065,6 +12065,105 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
 }
 
 
+static void ggml_compute_forward_gated_delta_net_decode_f32(
+        const ggml_compute_params * params,
+        ggml_tensor * dst) {
+    const ggml_tensor * src_q     = dst->src[0];
+    const ggml_tensor * src_k     = dst->src[1];
+    const ggml_tensor * src_v     = dst->src[2];
+    const ggml_tensor * src_g     = dst->src[3];
+    const ggml_tensor * src_beta  = dst->src[4];
+    const ggml_tensor * src_state = dst->src[5];
+
+    const int64_t S_v = src_v->ne[0];
+    const int64_t H   = src_v->ne[1];
+
+    const float * state_in  = (const float *) src_state->data;
+    float *       attn_out  = (float *) dst->data;
+    float *       state_out = attn_out + S_v * H;
+
+    const float * q_base = (const float *) src_q->data;
+    const float * k_base = (const float *) src_k->data;
+    const float * v_base = (const float *) src_v->data;
+    const float * g_base = (const float *) src_g->data;
+    const float * b_base = (const float *) src_beta->data;
+
+    const int64_t neq1 = src_q->ne[1];
+    const int64_t nek1 = src_k->ne[1];
+    const size_t  nbq1 = src_q->nb[1];
+    const size_t  nbk1 = src_k->nb[1];
+    const size_t  nbv1 = src_v->nb[1];
+    const size_t  nbg1 = src_g->nb[1];
+    const size_t  nbb1 = src_beta->nb[1];
+
+    const bool    kda   = src_g->ne[0] == S_v;
+    const float   scale = 1.0f / sqrtf((float) S_v);
+    static const int gdn_chunk_env = []() {
+        const char * env = getenv("GGML_GDN_CHUNK");
+        return env ? atoi(env) : 16;
+    }();
+    const int64_t chunk_rows = std::min<int64_t>(gdn_chunk_env, S_v);
+    const int64_t n_chunks   = (S_v + chunk_rows - 1) / chunk_rows;
+    const int64_t n_units    = H * n_chunks;
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    if (ith == 0) {
+        ggml_threadpool_chunk_set(params->threadpool, nth);
+    }
+    ggml_barrier(params->threadpool);
+
+    alignas(64) float row[256];
+    alignas(64) float gexp[256];
+
+    int64_t unit = ith;
+    while (unit < n_units) {
+        const int64_t head = unit / n_chunks;
+        const int64_t c    = unit - head * n_chunks;
+        const int64_t j0   = c * chunk_rows;
+        const int64_t j1   = MIN(j0 + chunk_rows, S_v);
+
+        const float * q_d = (const float *) ((const char *) q_base + (head % neq1) * nbq1);
+        const float * k_d = (const float *) ((const char *) k_base + (head % nek1) * nbk1);
+        const float * v_d = (const float *) ((const char *) v_base + head * nbv1);
+        const float * g_d = (const float *) ((const char *) g_base + head * nbg1);
+        const float   beta_val = *(const float *) ((const char *) b_base + head * nbb1);
+
+        if (kda) {
+            for (int64_t i = 0; i < S_v; ++i) {
+                gexp[i] = expf(g_d[i]);
+            }
+        }
+        const float gscalar = kda ? 1.0f : expf(g_d[0]);
+
+        const float * s_in  = state_in  + head * S_v * S_v;
+        float       * s_out = state_out + head * S_v * S_v;
+        float       * a_out = attn_out  + head * S_v;
+
+        for (int64_t j = j0; j < j1; ++j) {
+            memcpy(row, s_in + j * S_v, S_v * sizeof(float));
+            if (kda) {
+                ggml_vec_mul_f32(S_v, row, row, gexp);
+            } else {
+                ggml_vec_scale_f32(S_v, row, gscalar);
+            }
+
+            float sum = 0.0f;
+            ggml_vec_dot_f32(S_v, &sum, 0, row, 0, k_d, 0, 1);
+            const float d_j = (v_d[j] - sum) * beta_val;
+            ggml_vec_mad_f32(S_v, row, k_d, d_j);
+
+            float qsum = 0.0f;
+            ggml_vec_dot_f32(S_v, &qsum, 0, row, 0, q_d, 0, 1);
+            a_out[j] = qsum * scale;
+            memcpy(s_out + j * S_v, row, S_v * sizeof(float));
+        }
+
+        unit = ggml_threadpool_chunk_add(params->threadpool, 1);
+    }
+}
+
 template <typename T>
 static void ggml_compute_forward_gated_delta_net_t(
         const ggml_compute_params * params,
@@ -12078,6 +12177,21 @@ static void ggml_compute_forward_gated_delta_net_t(
 
     int nth = params->nth;
     int ith = params->ith;
+
+    static const bool gdn_fast = []() {
+        const char * env = getenv("GGML_GDN_FAST");
+        return !env || atoi(env) != 0;
+    }();
+
+    if constexpr (std::is_same_v<T, float>) {
+        const int64_t K = ggml_get_op_params_i32(dst, 0);
+        if (gdn_fast && K == 1 && V->ne[2] == 1 && V->ne[3] == 1 &&
+            dst->src[6] == nullptr && dst->src[0]->type == GGML_TYPE_F32 &&
+            V->ne[0] <= 256) {
+            ggml_compute_forward_gated_delta_net_decode_f32(params, dst);
+            return;
+        }
+    }
 
     // 4x chunks per thread
     int nth_scaled = nth * 4;

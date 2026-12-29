@@ -1,0 +1,13 @@
+llama-bench.exe : load_backend: loaded RPC backend from D:\llama-official\bin\ggml-rpc.dll
+所在位置 行:1 字符: 921
++ ... ut } else { & $exe -m $m -lm none -fa on -p 0 -n 128 -t 16 -r 3 -o md ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (load_backend: l...in\ggml-rpc.dll:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+load_backend: loaded CPU backend from D:\llama-official\bin\ggml-cpu-alderlake.dll
+| model                          |       size |     params | backend    | threads |  fa |         lm |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | --: | ---------: | --------------: | -------------------: |
+| qwen35 2B Q4_K - Medium        |   1.18 GiB |     1.88 B | CPU        |      16 |   1 |       none |           tg128 |         35.50 ± 0.55 |
+
+build: 5b90097e9 (13762)

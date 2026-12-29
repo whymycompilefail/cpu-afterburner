@@ -1,0 +1,26 @@
+[
+    {
+        "run":  1,
+        "who":  "official",
+        "ts":  10.91,
+        "line":  "| nanbeige ?B Q4_K - Medium      |   2.60 GiB |     4.17 B | CPU        |      18 |   1 |       none |           tg128 |         10.91 ± 0.08 |"
+    },
+    {
+        "run":  2,
+        "who":  "afterburner",
+        "ts":  14.17,
+        "line":  "| nanbeige ?B Q4_K - Medium      |   2.60 GiB |     4.17 B | CPU        |      18 |   1 |       none |           tg128 |         14.17 ± 0.06 |"
+    },
+    {
+        "run":  3,
+        "who":  "afterburner",
+        "ts":  14.1,
+        "line":  "| nanbeige ?B Q4_K - Medium      |   2.60 GiB |     4.17 B | CPU        |      18 |   1 |       none |           tg128 |         14.10 ± 0.12 |"
+    },
+    {
+        "run":  4,
+        "who":  "official",
+        "ts":  10.67,
+        "line":  "| nanbeige ?B Q4_K - Medium      |   2.60 GiB |     4.17 B | CPU        |      18 |   1 |       none |           tg128 |         10.67 ± 0.02 |"
+    }
+]

@@ -1,7 +1,7 @@
 # patch 说明
 
 ```
-cpu-afterburner.patch     27 files changed, 1755 insertions(+), 157 deletions(-)   120 KB
+cpu-afterburner.patch     27 files changed, 2004 insertions(+), 158 deletions(-)   136 KB
 ```
 
 > **源码已随仓库分发**（`llama.cpp/`，5,185 文件，不含上游 `docs/` 与 `models/`）。这份
@@ -156,7 +156,7 @@ spec：`specs/ngram-lz.md`
 
 | 文件 | 改动 |
 |---|---|
-| `ggml/src/ggml-cpu/repack.cpp` | 重排路径 `forward_mul_mat`：prefill（`ne11 > 3`）每线程 16 块（原 4），decode（GEMV）保持 4；块边界仍对齐 `NB_COLS = 8` |
+| `ggml/src/ggml-cpu/repack.cpp` | 重排路径 `forward_mul_mat`：prefill 和 decode 都改为每线程 16 个动态块（原 decode 仅 4；默认 `GGML_MM_CHUNKS=16`），块边界仍对齐 `NB_COLS = 8` |
 | `ggml/src/ggml-cpu/arch/x86/quants.c` | `ggml_vec_dot_q8_0_q8_0` AVX2 路径 4 个独立累加器展开，隐藏单块循环的 FMA 延迟 |
 | `ggml/src/ggml-cpu/llamafile/sgemm.cpp` | Haswell 级 AVX2（无 AVX512）上 Q8_0×Q8_0 跳过 `tinyBLAS_Q0_AVX`，走 generic `vec_dot` 路径 |
 
@@ -167,6 +167,23 @@ spec：`specs/ngram-lz.md`
 分块数变化的依据：profile 显示 4 块/线程时 q4_K prefill 的线程耗时 max/median ≈ 1.15，
 且单块权重工作集大于每核 L2；16 块/线程后 q4_K GEMM 有效算力 766 → ~860 GFLOP/s，
 pp256 整图 barrier 等待从 ~14% 降到 ~5%。数据与命令见 `docs/cpu-model-benchmarks.md`。
+
+### K. Q4_K 双布局 decode + GDN 行块并行（2026-12-29 晚）
+
+| 文件 | 改动 |
+|---|---|
+| `ggml/src/ggml-cpu/repack.cpp` | Q4_K 8x8 tensor 额外保存一份对齐的原始 Q4_K 行；单 token `MUL_MAT` 走原布局 `vec_dot_q4_K_q8_K`，prefill 仍走 repacked GEMM。开关 `GGML_CPU_DUAL_Q4K`（默认 1）、`GGML_Q4K_DUAL_CHUNK`（默认 16） |
+| `ggml/src/ggml-cpu/ops.cpp` | Gated DeltaNet 的单 token、`K=1`、单 seq F32 快路径：按状态行块（默认 16 行）动态领活，替代每线程固定一个 head；开关 `GGML_GDN_FAST`、`GGML_GDN_CHUNK` |
+
+原因：本机官方默认 repack 路径上 Q4_K GEMV 只有约 37 GB/s，而原布局 `vec_dot_q4_K_q8_K`
+可达 55~61 GB/s；但 repack 的 prefill GEMM 又明显更快，所以保留双份 CPU 权重。
+
+结果（Ultra 7 155H，同机官方 b13762 vs afterburner，ABBA）：
+Nanbeige3B Q4 `tg128@t16` 10.34 → **13.51 t/s（+30.7%）**，`pp512@t16` 96.03 → **97.66 t/s**；
+Qwen3.5-2B Q4 `tg128@t16` 冷态 35.97 → **43.05 t/s**（官方 `--repack 0` 43.34，约持平）。
+正确性：Nanbeige 双布局与“只关闭 q4_K repack”的对照逐 logits SHA256 完全相同；
+Qwen 默认与 `--no-repack` 逐 logits 相同，GDN 快路径与原 GDN 逐 logits 相同。
+详见 `docs/decode-afterburner-report.md`。
 
 ## 活跃开关一览
 
@@ -182,6 +199,11 @@ pp256 整图 barrier 等待从 ~14% 降到 ~5%。数据与命令见 `docs/cpu-mo
 | `--spec-ngram-lz-min-match N` | 运行期 | 最小总匹配长度，默认 4 |
 | `--spec-ngram-lz-max-candidates N` | 运行期 | 每个 key 的候选位置数，默认 16 |
 | `--spec-ngram-lz-gate 0\|1` | 运行期 | 低接受率自动暂停，默认 1 |
+| `GGML_CPU_DUAL_Q4K=0` | 运行期 | 关闭 Q4_K 双布局（回到上游 repack decode） |
+| `GGML_Q4K_DUAL_CHUNK=N` | 运行期 | 双布局 decode 每块行数，默认 16 |
+| `GGML_MM_CHUNKS=N` | 运行期 | repack 路径每线程动态块数，默认 16 |
+| `GGML_GDN_FAST=0` | 运行期 | 关闭 Gated DeltaNet decode 行块并行 |
+| `GGML_GDN_CHUNK=N` | 运行期 | GDN 每块状态行数，默认 16 |
 
 ⚠️ `MMID_DYNAMIC` **必须是编译期宏**：把同一段 stock 循环原样包进运行期 `if`（else 为空）
 就掉 26%（19.26 → 14.32 tok/s）。`gemv<>` 是巨型模板，MSVC 一旦见它落在分支内就不再生成
