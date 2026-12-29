@@ -14,7 +14,7 @@
 
 ```
 llama.cpp/                     5,185 文件 —— 上游 4ce0974 + 本 patch 的结果
-patches/cpu-afterburner.patch  28 files, +2229 / -158,  145 KB —— 改动本身
+patches/cpu-afterburner.patch  28 files, +2303 / -158,  148 KB —— 改动本身
 scripts/setup.sh               cmake 配置 + 编译（不联网、不打 patch）
 scripts/verify-tree.sh         校验这棵树 = 基线 + patch，逐字节
 ```
@@ -92,6 +92,7 @@ bash scripts/verify-tree.sh
 | **repack 解码分块 4 -> 16 + Gated DeltaNet 行块并行** | Qwen3.5-2B 冷态 43.05 t/s；GDN logits 与原路径逐字节一致 | [decode-afterburner-report.md](docs/decode-afterburner-report.md) |
 | **3D MoE 专家权重的双布局支持** | MiniCPM5-15B Q4 `tg128 @t16` 22.86 -> **29.39 t/s（+28.6%）**，pp512 +16.2%；全额双布局时 29.67 且逐 logits 与 `--no-repack` 一致 | [decode-afterburner-report.md](docs/decode-afterburner-report.md) |
 | **双布局 1.5 GiB 内存预算 + AVX-VNNI repacked GEMV** | 默认不再无限复制；Nanbeige/Qwen 仍可全额双布局，MiniCPM5 额外内存 6.55 -> 至多 1.5 GiB 且 tg128 约 29.4 t/s；零额外内存时 VNNI 单布局仍高于官方默认 | [decode-afterburner-report.md](docs/decode-afterburner-report.md) |
+| **双布局生命周期回收** | 模型释放时删除原始权重副本并归还预算；修复前同进程重复 load/free 永久残留最多 1.5 GiB 并使后续模型退化为单布局 | [q4k-dual-layout-lifecycle-leak.md](docs/q4k-dual-layout-lifecycle-leak.md) |
 | **prefill MUL_MAT 分块 + Q8_0 路径（Xeon 旧记录）** | Nanbeige 4.3 3B Q4：pp512 **+10.6%**，tg 持平（本轮 Q4_K 双布局后 decode 已另行提速） | [cpu-model-benchmarks](docs/cpu-model-benchmarks.md) |
 | **MUL_MAT_ID 负载切分** | decode **+5.7%** / prefill **+18.3%** | [mul-mat-id-load-balance](specs/mul-mat-id-load-balance.md) |
 | **per-op profiler** | 零开销，随时能看钱花在哪 | [op-profiler](specs/op-profiler.md) |

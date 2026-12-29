@@ -1,7 +1,7 @@
 # patch 说明
 
 ```
-cpu-afterburner.patch     28 files changed, 2229 insertions(+), 158 deletions(-)   145 KB
+cpu-afterburner.patch     28 files changed, 2303 insertions(+), 158 deletions(-)   148 KB
 ```
 
 > **源码已随仓库分发**（`llama.cpp/`，5,185 文件，不含上游 `docs/` 与 `models/`）。这份
@@ -193,6 +193,11 @@ MiniCPM5 全额双布局与 `--no-repack` 逐 logits 相同（PPL 7.1170）；�
 额外内存：默认最多 1.5 GiB；`GGML_CPU_DUAL_Q4K=0` 为零额外权重内存，走 VNNI 单布局
 （Qwen 约 38.8 t/s、Nanbeige 约 12.6 t/s、MiniCPM5 约 27.0 t/s）。
 详见 `docs/decode-afterburner-report.md`。
+
+生命周期修复（2026-12-29）：双布局对象现在登记在所属 repack buffer 上，`free_buffer` 时
+逐个 `delete` 并把 `reserved_bytes` 归还预算；修复前重复 load/free 每进程会永久残留最多
+1.5 GiB 原始权重副本并耗尽预算，后续模型静默退化为单布局。复现数据与修复验证见
+`docs/q4k-dual-layout-lifecycle-leak.md`。
 
 ## 活跃开关一览
 

@@ -1763,15 +1763,17 @@ index 22017df..59609cf 100644
  void ggml_compute_forward_add_rel_pos(const struct ggml_compute_params * params, struct ggml_tensor * dst);
  void ggml_compute_forward_rwkv_wkv6(const struct ggml_compute_params * params, struct ggml_tensor * dst);
 diff --git a/ggml/src/ggml-cpu/repack.cpp b/ggml/src/ggml-cpu/repack.cpp
-index 6624398..1c832c1 100644
+index 6624398..42bb251 100644
 --- a/ggml/src/ggml-cpu/repack.cpp
 +++ b/ggml/src/ggml-cpu/repack.cpp
-@@ -15,8 +15,28 @@
+@@ -15,8 +15,30 @@
  #include <cstring>
  #include <cassert>
  #include <cstdio>  // for GGML_ASSERT
 +#include <cstdlib> // for getenv (MUL_MAT_ID A/B switch)
 +#include <atomic>
++#include <mutex>
++#include <unordered_map>
 +#include <vector>
  
  #include "repack.h"
@@ -1795,7 +1797,7 @@ index 6624398..1c832c1 100644
  
  #if defined(__GNUC__)
  #pragma GCC diagnostic ignored "-Woverlength-strings"
-@@ -24,6 +44,23 @@
+@@ -24,6 +46,29 @@
  
  #define UNUSED GGML_UNUSED
  
@@ -1816,10 +1818,16 @@ index 6624398..1c832c1 100644
 +    return false;
 +}
 +
++static void ggml_repack_dual_release(size_t bytes) {
++    if (bytes != 0) {
++        g_repack_dual_bytes_used.fetch_sub(bytes, std::memory_order_relaxed);
++    }
++}
++
  static inline int nearest_int(float fval) {
      assert(fabsf(fval) <= 4194303.f);
      float val = fval + 12582912.f;
-@@ -4552,6 +4589,7 @@ class tensor_traits_base : public ggml::cpu::tensor_traits {
+@@ -4552,6 +4597,7 @@ class tensor_traits_base : public ggml::cpu::tensor_traits {
  };
  
  template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PARAM_TYPE> class tensor_traits : public tensor_traits_base {
@@ -1827,7 +1835,7 @@ index 6624398..1c832c1 100644
  
      bool work_size(int /* n_threads */, const struct ggml_tensor * op, size_t & size) override {
          // not realy a GGML_TYPE_Q8_0 but same size.
-@@ -4573,6 +4611,9 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4573,6 +4619,9 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
  
                      size += sizeof_mmid_row_mapping*ne02*(ne12 + 1);
  
@@ -1837,7 +1845,7 @@ index 6624398..1c832c1 100644
                      return true;
                  }
              default:
-@@ -4707,10 +4748,13 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4707,10 +4756,13 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
          // disable for NUMA
          const bool disable_chunking = ggml_is_numa();
  
@@ -1853,7 +1861,7 @@ index 6624398..1c832c1 100644
          int64_t chunk_size0 = (nr0 + nth_scaled - 1) / nth_scaled;
          int64_t nchunk0     = (nr0 + chunk_size0 - 1) / chunk_size0;
  
-@@ -4806,6 +4850,10 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4806,6 +4858,10 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
          GGML_ASSERT(ne13 == 1);
          GGML_ASSERT(ne3  == 1);
  
@@ -1864,7 +1872,7 @@ index 6624398..1c832c1 100644
          GGML_ASSERT(src1->type == GGML_TYPE_F32);
  
          // row groups
-@@ -4823,7 +4871,8 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4823,7 +4879,8 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
  
          GGML_ASSERT(params->wsize >=
                  (GGML_PAD(nbw3, sizeof(int64_t)) +
@@ -1874,7 +1882,7 @@ index 6624398..1c832c1 100644
                  );
  
          auto * wdata          = (char *)params->wdata;
-@@ -4833,6 +4882,39 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4833,6 +4890,39 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
          auto * matrix_row_counts = (int64_t *) (wdata_src1_end);                                        // [n_as]
          struct mmid_row_mapping * matrix_rows = (struct mmid_row_mapping *) (matrix_row_counts + n_as); // [n_as][ne12]
  
@@ -1914,7 +1922,7 @@ index 6624398..1c832c1 100644
          // src1: float32 => param type
          for (int64_t i12 = 0; i12 < ne12; ++i12) {
              for (int64_t i11 = ith; i11 < ne11; i11 += nth) {
-@@ -4865,11 +4947,28 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4865,11 +4955,28 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                      matrix_row_counts[i02] += 1;
                  }
              }
@@ -1944,7 +1952,7 @@ index 6624398..1c832c1 100644
          for (int cur_a = 0; cur_a < n_as; ++cur_a) {
              const int64_t cne1 = matrix_row_counts[cur_a];
  
-@@ -4879,9 +4978,6 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4879,9 +4986,6 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
  
              const auto * src0_cur = (const char *) src0->data + cur_a*nb02;
  
@@ -1954,7 +1962,7 @@ index 6624398..1c832c1 100644
              int64_t src0_cur_start = (ith * ne01) / nth;
              int64_t src0_cur_end   = ((ith + 1) * ne01) / nth;
  
-@@ -4896,7 +4992,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4896,7 +5000,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                  return;
              }
  
@@ -1963,7 +1971,7 @@ index 6624398..1c832c1 100644
                  struct mmid_row_mapping row_mapping = MMID_MATRIX_ROW(cur_a, ir1);
  
                  const int id = row_mapping.i1;  // selected expert index
-@@ -4914,6 +5010,51 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4914,6 +5018,51 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                      src0_cur + src0_cur_start * nb01, src1_col, 1, src0_cur_end - src0_cur_start);
              }
          }
@@ -2015,7 +2023,7 @@ index 6624398..1c832c1 100644
  #undef MMID_MATRIX_ROW
      }
  
-@@ -4924,8 +5065,195 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4924,8 +5073,253 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
      }
  };
  
@@ -2026,6 +2034,7 @@ index 6624398..1c832c1 100644
 +    std::vector<uint8_t> original_storage;
 +    uint8_t *            original_aligned = nullptr;
 +    size_t              original_row_stride = 0;
++    size_t              reserved_bytes = 0;
 +
 +    void forward_mul_mat_original(ggml_compute_params * params, ggml_tensor * op) {
 +        const ggml_tensor * src0 = op->src[0];
@@ -2155,6 +2164,11 @@ index 6624398..1c832c1 100644
 +    }
 +
 +  public:
++    explicit q4_K_8x8_dual_traits(size_t reserved) : reserved_bytes(reserved) {}
++    ~q4_K_8x8_dual_traits() override {
++        ggml_repack_dual_release(reserved_bytes);
++    }
++
 +    void save_original(const ggml_tensor * tensor, const void * data, size_t size) {
 +        const size_t row_bytes = ggml_row_size(tensor->type, tensor->ne[0]);
 +        const size_t rows      = ggml_nrows(tensor);
@@ -2206,12 +2220,64 @@ index 6624398..1c832c1 100644
 +    static const ggml::cpu::repack::tensor_traits<block_q4_K, 8, 8, GGML_TYPE_Q8_K> traits;
 +    return &traits;
 +}
++
++namespace {
++struct repack_dual_buffer_state {
++    void (*cpu_free_buffer)(ggml_backend_buffer_t) = nullptr;
++    std::vector<ggml::cpu::repack::q4_K_8x8_dual_traits *> dual_traits;
++};
++
++std::mutex g_repack_dual_buffers_mutex;
++std::unordered_map<ggml_backend_buffer_t, repack_dual_buffer_state *> g_repack_dual_buffers;
++
++void ggml_backend_cpu_repack_buffer_free_buffer(ggml_backend_buffer_t buffer) {
++    repack_dual_buffer_state * state = nullptr;
++    {
++        std::lock_guard<std::mutex> lock(g_repack_dual_buffers_mutex);
++        auto it = g_repack_dual_buffers.find(buffer);
++        if (it != g_repack_dual_buffers.end()) {
++            state = it->second;
++            g_repack_dual_buffers.erase(it);
++        }
++    }
++    if (state == nullptr) {
++        return;
++    }
++    // deletes return reserved_bytes to the dual layout budget
++    for (auto * traits : state->dual_traits) {
++        delete traits;
++    }
++    auto free_cpu = state->cpu_free_buffer;
++    delete state;
++    if (free_cpu != nullptr) {
++        free_cpu(buffer);
++    }
++}
++
++void ggml_repack_dual_buffer_register(ggml_backend_buffer_t buffer) {
++    GGML_ASSERT(buffer->iface.free_buffer != ggml_backend_cpu_repack_buffer_free_buffer);
++    auto * state = new repack_dual_buffer_state();
++    state->cpu_free_buffer = buffer->iface.free_buffer;
++    {
++        std::lock_guard<std::mutex> lock(g_repack_dual_buffers_mutex);
++        g_repack_dual_buffers[buffer] = state;
++    }
++    buffer->iface.free_buffer = ggml_backend_cpu_repack_buffer_free_buffer;
++}
++
++void ggml_repack_dual_buffer_track(ggml_backend_buffer_t buffer, ggml::cpu::repack::q4_K_8x8_dual_traits * traits) {
++    std::lock_guard<std::mutex> lock(g_repack_dual_buffers_mutex);
++    auto it = g_repack_dual_buffers.find(buffer);
++    GGML_ASSERT(it != g_repack_dual_buffers.end());
++    it->second->dual_traits.push_back(traits);
++}
++} // namespace
 +#endif
 +
  static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(const struct ggml_tensor * cur) {
      // instance for Q1_0
      static const ggml::cpu::repack::tensor_traits<block_q1_0, 4, 4, GGML_TYPE_Q8_0> q1_0_4x4_q8_0;
-@@ -5019,12 +5347,20 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
+@@ -5019,12 +5413,20 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
      } else if (cur->type == GGML_TYPE_Q4_K) {
          if (ggml_cpu_has_avx2()) {
              if (cur->ne[1] % 8 == 0) {
@@ -2232,7 +2298,7 @@ index 6624398..1c832c1 100644
              }
          }
          if (ggml_cpu_has_neon() && ggml_cpu_has_dotprod()) {
-@@ -5163,7 +5499,28 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
+@@ -5163,7 +5565,33 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
  }
  
  static enum ggml_status ggml_backend_cpu_repack_buffer_init_tensor(ggml_backend_buffer_t buffer, struct ggml_tensor * tensor) {
@@ -2240,20 +2306,25 @@ index 6624398..1c832c1 100644
 +    const ggml::cpu::tensor_traits * traits = ggml_repack_get_optimal_repack_type(tensor);
 +#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
 +    const char * dual_env = getenv("GGML_CPU_DUAL_Q4K");
-+    bool use_dual = traits == ggml_repack_q4_K_8x8_traits();
-+    if (use_dual && dual_env) {
-+        if (strcmp(dual_env, "0") == 0 || strcmp(dual_env, "off") == 0) {
-+            use_dual = false;
-+        } else if (strcmp(dual_env, "1") != 0 && strcmp(dual_env, "on") != 0) {
-+            const size_t row_bytes = ggml_row_size(tensor->type, tensor->ne[0]);
-+            use_dual = ggml_repack_dual_reserve(ggml_nrows(tensor) * GGML_PAD(row_bytes, 64) + 64);
-+        }
-+    } else if (use_dual) {
++    bool   use_dual      = traits == ggml_repack_q4_K_8x8_traits();
++    size_t dual_reserved = 0;
++    if (use_dual) {
 +        const size_t row_bytes = ggml_row_size(tensor->type, tensor->ne[0]);
-+        use_dual = ggml_repack_dual_reserve(ggml_nrows(tensor) * GGML_PAD(row_bytes, 64) + 64);
++        const size_t bytes = ggml_nrows(tensor) * GGML_PAD(row_bytes, 64) + 64;
++        if (dual_env && (strcmp(dual_env, "0") == 0 || strcmp(dual_env, "off") == 0)) {
++            use_dual = false;
++        } else if (dual_env && (strcmp(dual_env, "1") == 0 || strcmp(dual_env, "on") == 0)) {
++            // unlimited: not counted against the budget
++        } else if (ggml_repack_dual_reserve(bytes)) {
++            dual_reserved = bytes;
++        } else {
++            use_dual = false;
++        }
 +    }
 +    if (use_dual) {
-+        tensor->extra = new ggml::cpu::repack::q4_K_8x8_dual_traits();
++        auto * dual = new ggml::cpu::repack::q4_K_8x8_dual_traits(dual_reserved);
++        tensor->extra = dual;
++        ggml_repack_dual_buffer_track(buffer, dual);
 +    } else
 +#endif
 +    {
@@ -2262,7 +2333,7 @@ index 6624398..1c832c1 100644
  
      GGML_UNUSED(buffer);
      return GGML_STATUS_SUCCESS;
-@@ -5178,6 +5535,11 @@ static void ggml_backend_cpu_repack_buffer_set_tensor(ggml_backend_buffer_t buff
+@@ -5178,6 +5606,11 @@ static void ggml_backend_cpu_repack_buffer_set_tensor(ggml_backend_buffer_t buff
      auto OK            = tensor_traits->repack(tensor, data, size);
  
      GGML_ASSERT(OK == 0);
@@ -2272,6 +2343,16 @@ index 6624398..1c832c1 100644
 +    }
 +#endif
      GGML_UNUSED(buffer);
+ }
+ 
+@@ -5199,6 +5632,9 @@ static ggml_backend_buffer_t ggml_backend_cpu_repack_buffer_type_alloc_buffer(gg
+     buffer->iface.set_tensor  = ggml_backend_cpu_repack_buffer_set_tensor;
+     buffer->iface.get_tensor  = nullptr;
+     buffer->iface.cpy_tensor  = nullptr;
++#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
++    ggml_repack_dual_buffer_register(buffer);
++#endif
+     return buffer;
  }
  
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c

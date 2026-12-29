@@ -17,6 +17,8 @@
 #include <cstdio>  // for GGML_ASSERT
 #include <cstdlib> // for getenv (MUL_MAT_ID A/B switch)
 #include <atomic>
+#include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include "repack.h"
@@ -59,6 +61,12 @@ static bool ggml_repack_dual_reserve(size_t bytes) {
         }
     }
     return false;
+}
+
+static void ggml_repack_dual_release(size_t bytes) {
+    if (bytes != 0) {
+        g_repack_dual_bytes_used.fetch_sub(bytes, std::memory_order_relaxed);
+    }
 }
 
 static inline int nearest_int(float fval) {
@@ -5072,6 +5080,7 @@ class q4_K_8x8_dual_traits : public tensor_traits<block_q4_K, 8, 8, GGML_TYPE_Q8
     std::vector<uint8_t> original_storage;
     uint8_t *            original_aligned = nullptr;
     size_t              original_row_stride = 0;
+    size_t              reserved_bytes = 0;
 
     void forward_mul_mat_original(ggml_compute_params * params, ggml_tensor * op) {
         const ggml_tensor * src0 = op->src[0];
@@ -5201,6 +5210,11 @@ class q4_K_8x8_dual_traits : public tensor_traits<block_q4_K, 8, 8, GGML_TYPE_Q8
     }
 
   public:
+    explicit q4_K_8x8_dual_traits(size_t reserved) : reserved_bytes(reserved) {}
+    ~q4_K_8x8_dual_traits() override {
+        ggml_repack_dual_release(reserved_bytes);
+    }
+
     void save_original(const ggml_tensor * tensor, const void * data, size_t size) {
         const size_t row_bytes = ggml_row_size(tensor->type, tensor->ne[0]);
         const size_t rows      = ggml_nrows(tensor);
@@ -5252,6 +5266,58 @@ static const ggml::cpu::repack::tensor_traits<block_q4_K, 8, 8, GGML_TYPE_Q8_K> 
     static const ggml::cpu::repack::tensor_traits<block_q4_K, 8, 8, GGML_TYPE_Q8_K> traits;
     return &traits;
 }
+
+namespace {
+struct repack_dual_buffer_state {
+    void (*cpu_free_buffer)(ggml_backend_buffer_t) = nullptr;
+    std::vector<ggml::cpu::repack::q4_K_8x8_dual_traits *> dual_traits;
+};
+
+std::mutex g_repack_dual_buffers_mutex;
+std::unordered_map<ggml_backend_buffer_t, repack_dual_buffer_state *> g_repack_dual_buffers;
+
+void ggml_backend_cpu_repack_buffer_free_buffer(ggml_backend_buffer_t buffer) {
+    repack_dual_buffer_state * state = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_repack_dual_buffers_mutex);
+        auto it = g_repack_dual_buffers.find(buffer);
+        if (it != g_repack_dual_buffers.end()) {
+            state = it->second;
+            g_repack_dual_buffers.erase(it);
+        }
+    }
+    if (state == nullptr) {
+        return;
+    }
+    // deletes return reserved_bytes to the dual layout budget
+    for (auto * traits : state->dual_traits) {
+        delete traits;
+    }
+    auto free_cpu = state->cpu_free_buffer;
+    delete state;
+    if (free_cpu != nullptr) {
+        free_cpu(buffer);
+    }
+}
+
+void ggml_repack_dual_buffer_register(ggml_backend_buffer_t buffer) {
+    GGML_ASSERT(buffer->iface.free_buffer != ggml_backend_cpu_repack_buffer_free_buffer);
+    auto * state = new repack_dual_buffer_state();
+    state->cpu_free_buffer = buffer->iface.free_buffer;
+    {
+        std::lock_guard<std::mutex> lock(g_repack_dual_buffers_mutex);
+        g_repack_dual_buffers[buffer] = state;
+    }
+    buffer->iface.free_buffer = ggml_backend_cpu_repack_buffer_free_buffer;
+}
+
+void ggml_repack_dual_buffer_track(ggml_backend_buffer_t buffer, ggml::cpu::repack::q4_K_8x8_dual_traits * traits) {
+    std::lock_guard<std::mutex> lock(g_repack_dual_buffers_mutex);
+    auto it = g_repack_dual_buffers.find(buffer);
+    GGML_ASSERT(it != g_repack_dual_buffers.end());
+    it->second->dual_traits.push_back(traits);
+}
+} // namespace
 #endif
 
 static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(const struct ggml_tensor * cur) {
@@ -5502,20 +5568,25 @@ static enum ggml_status ggml_backend_cpu_repack_buffer_init_tensor(ggml_backend_
     const ggml::cpu::tensor_traits * traits = ggml_repack_get_optimal_repack_type(tensor);
 #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
     const char * dual_env = getenv("GGML_CPU_DUAL_Q4K");
-    bool use_dual = traits == ggml_repack_q4_K_8x8_traits();
-    if (use_dual && dual_env) {
-        if (strcmp(dual_env, "0") == 0 || strcmp(dual_env, "off") == 0) {
-            use_dual = false;
-        } else if (strcmp(dual_env, "1") != 0 && strcmp(dual_env, "on") != 0) {
-            const size_t row_bytes = ggml_row_size(tensor->type, tensor->ne[0]);
-            use_dual = ggml_repack_dual_reserve(ggml_nrows(tensor) * GGML_PAD(row_bytes, 64) + 64);
-        }
-    } else if (use_dual) {
+    bool   use_dual      = traits == ggml_repack_q4_K_8x8_traits();
+    size_t dual_reserved = 0;
+    if (use_dual) {
         const size_t row_bytes = ggml_row_size(tensor->type, tensor->ne[0]);
-        use_dual = ggml_repack_dual_reserve(ggml_nrows(tensor) * GGML_PAD(row_bytes, 64) + 64);
+        const size_t bytes = ggml_nrows(tensor) * GGML_PAD(row_bytes, 64) + 64;
+        if (dual_env && (strcmp(dual_env, "0") == 0 || strcmp(dual_env, "off") == 0)) {
+            use_dual = false;
+        } else if (dual_env && (strcmp(dual_env, "1") == 0 || strcmp(dual_env, "on") == 0)) {
+            // unlimited: not counted against the budget
+        } else if (ggml_repack_dual_reserve(bytes)) {
+            dual_reserved = bytes;
+        } else {
+            use_dual = false;
+        }
     }
     if (use_dual) {
-        tensor->extra = new ggml::cpu::repack::q4_K_8x8_dual_traits();
+        auto * dual = new ggml::cpu::repack::q4_K_8x8_dual_traits(dual_reserved);
+        tensor->extra = dual;
+        ggml_repack_dual_buffer_track(buffer, dual);
     } else
 #endif
     {
@@ -5561,6 +5632,9 @@ static ggml_backend_buffer_t ggml_backend_cpu_repack_buffer_type_alloc_buffer(gg
     buffer->iface.set_tensor  = ggml_backend_cpu_repack_buffer_set_tensor;
     buffer->iface.get_tensor  = nullptr;
     buffer->iface.cpy_tensor  = nullptr;
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+    ggml_repack_dual_buffer_register(buffer);
+#endif
     return buffer;
 }
 

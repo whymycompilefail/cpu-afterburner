@@ -1,0 +1,22 @@
+process start                private=     5.0 MiB  working=     5.9 MiB
+=== cycle 1 ===
+before load                  private=     5.0 MiB  working=     5.9 MiB
+after load                   private=  2614.8 MiB  working=  3890.9 MiB
+decode tg-like: 4.25 t/s (16 steps, threads=18)
+after free                   private=  1296.2 MiB  working=  1296.0 MiB
+=== cycle 2 ===
+before load                  private=  1296.2 MiB  working=  1296.0 MiB
+after load                   private=  2864.6 MiB  working=  4140.9 MiB
+decode tg-like: 4.41 t/s (16 steps, threads=18)
+after free                   private=  1545.4 MiB  working=  1544.7 MiB
+=== cycle 3 ===
+before load                  private=  1545.4 MiB  working=  1544.7 MiB
+after load                   private=  2864.8 MiB  working=  4141.2 MiB
+decode tg-like: 4.95 t/s (16 steps, threads=18)
+after free                   private=  1545.4 MiB  working=  1544.8 MiB
+=== cycle 4 ===
+before load                  private=  1545.4 MiB  working=  1544.8 MiB
+after load                   private=  2864.7 MiB  working=  4141.1 MiB
+decode tg-like: 5.00 t/s (16 steps, threads=18)
+after free                   private=  1545.2 MiB  working=  1544.6 MiB
+process end                  private=  1545.2 MiB  working=  1544.6 MiB

@@ -1,0 +1,12 @@
+process start                private=     5.0 MiB  working=     5.6 MiB
+=== cycle 1 ===
+before load                  private=     5.0 MiB  working=     5.6 MiB
+after load                   private=  8191.4 MiB  working= 14724.8 MiB
+decode tg-like: 12.79 t/s (4 steps, threads=18)
+after free                   private=     9.3 MiB  working=    11.6 MiB
+=== cycle 2 ===
+before load                  private=     9.3 MiB  working=    11.6 MiB
+after load                   private=  8193.0 MiB  working= 14726.8 MiB
+decode tg-like: 12.84 t/s (4 steps, threads=18)
+after free                   private=    10.3 MiB  working=    11.9 MiB
+process end                  private=    10.3 MiB  working=    11.9 MiB
