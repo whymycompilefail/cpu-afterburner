@@ -1,0 +1,18 @@
+llama-perplexity.exe : 0.01.878.839 I cmn          init: llama threadpool init, n_threads = 16
+所在位置 行:1 字符: 511
++ ... -Width 220; & '.\llama.cpp\build-clang\bin\llama-perplexity.exe' -m ' ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (0.01.878.839 I ... n_threads = 16:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+0.02.214.078 I 
+0.02.214.152 I system_info: n_threads = 16 (n_threads_batch = 16) / 22 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX_VNN
+I = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | LLAMAFILE = 1 | OPENMP = 1 | REPACK = 1 | 
+0.02.214.451 I perplexity: saving all logits to D:\models\qwen36-ppl-beforefix.bin
+0.02.214.459 I perplexity: tokenizing the input ..
+0.02.215.344 I perplexity: tokenization took 0.879 ms
+0.02.215.369 I perplexity: calculating perplexity over 1 chunks, n_ctx=128, batch_size=1, n_seq=1
+0.12 minutes
+[1]12.9552,
+0.10.080.771 I perplexity: 7.85 seconds per pass - ETA 0.10.107.372 I Final estimate: PPL = 12.9552 +/- 4.80200
+

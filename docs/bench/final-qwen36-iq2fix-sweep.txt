@@ -1,0 +1,8 @@
+| model                          |       size |     params | backend    | threads |  fa |         lm |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | --: | ---------: | --------------: | -------------------: |
+| qwen35moe 35B.A3B IQ2_M - 2.7 bpw |  10.72 GiB |    34.66 B | CPU        |       8 |   1 |       none |           tg128 |         16.37 ± 0.06 |
+| qwen35moe 35B.A3B IQ2_M - 2.7 bpw |  10.72 GiB |    34.66 B | CPU        |      12 |   1 |       none |           tg128 |         17.06 ± 0.12 |
+| qwen35moe 35B.A3B IQ2_M - 2.7 bpw |  10.72 GiB |    34.66 B | CPU        |      16 |   1 |       none |           tg128 |         18.46 ± 0.05 |
+| qwen35moe 35B.A3B IQ2_M - 2.7 bpw |  10.72 GiB |    34.66 B | CPU        |      22 |   1 |       none |           tg128 |         12.93 ± 0.26 |
+
+build: 09c5a12 (3)

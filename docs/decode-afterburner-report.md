@@ -311,6 +311,23 @@ prefill 仍走原来的 repacked GEMM；只在 decode 的 GEMV 选择新内核�
 59.69 / 55.32 GB/s，说明走的是原始行快路径）；MiniCPM5 只复制预算内的张量，默认结果为
 **29.39 t/s（+28.6%）**，同时把最坏额外内存从 6.55 GiB 压到 1.5 GiB。
 
+## 6-C. IQ2_XXS decode：修复 clang 的 vpgatherdq（2026-12-29 晚追加）
+
+用户实测的 Qwen3.6-35B-A3B UD-IQ2_M（10.72 GiB）里，afterburner 原来 decode 16.62 t/s，
+官方 nightly 20.11 t/s。该模型 IQ2_XXS 占 48.1% 字节，是这轮先优化的对象。
+
+根因是 **clang 的 SLP 把 `ggml_vec_dot_iq2_xxs_q8_K` 里的标量表读取合成了 `vpgatherdq`**；
+在这颗 CPU 上 gather 明显更慢。把 `iq2xxs_grid` / `keven_signs_q2xs` 的指针标为
+`volatile` 阻止合并后，同线程扫描（t=8/12/16/22）decode 从
+13.17 / 14.56 / 16.62 / 11.84 提升到 **16.37 / 17.06 / 18.46 / 12.93 t/s**；
+t16 的 r3 复测为 **18.46 ± 0.51 t/s**。修复前后 logits 逐字节相同
+（SHA `5a0813ccdc1cebd9362eaaa6...`），只改速度不改数值。
+
+同一处理也应用到 IQ2_XS / IQ2_S 的 grid 读取；IQ3 暂未改。仍差官方 t16 约 8%，
+剩下部分预计要从 IQ3（占 33.0%）和其他 q5_K/q6_K 路径继续找。
+完整过程、MSVC 对照和失败实验见
+[iq2-xxs-decode-optimization.md](iq2-xxs-decode-optimization.md)。
+
 ## 7. 被淘汰的路线（按实测记录）
 
 | 路线 | 结果 | 处理 |
