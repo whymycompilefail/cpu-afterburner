@@ -4628,6 +4628,10 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
     case GGML_TYPE_Q8_0: {
         if (Btype != GGML_TYPE_Q8_0)
            return false;
+#if defined(__AVX2__) && !defined(__AVX512F__)
+        // Haswell-class AVX2: generic vec_dot path beats tinyBLAS_Q0_AVX for Q8_0
+        return false;
+#endif
 #if defined(__AVX2__) || defined(__AVX512F__) || defined(__AVX__)
         tinyBLAS_Q0_AVX<block_q8_0, block_q8_0, float> tb{
             k, (const block_q8_0 *)A, lda,

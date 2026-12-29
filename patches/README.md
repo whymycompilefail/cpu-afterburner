@@ -1,7 +1,7 @@
 # patch 说明
 
 ```
-cpu-afterburner.patch     25 files changed, 1723 insertions(+), 149 deletions(-)   116 KB
+cpu-afterburner.patch     27 files changed, 1755 insertions(+), 157 deletions(-)   120 KB
 ```
 
 > **源码已随仓库分发**（`llama.cpp/`，5,185 文件，不含上游 `docs/` 与 `models/`）。这份
@@ -28,7 +28,7 @@ cpu-afterburner.patch     25 files changed, 1723 insertions(+), 149 deletions(-)
 ## 怎么自己验基线（别看日期）
 
 判据不是"哪个 commit 离得近"，而是 patch 自己写下的 `index <前像>..<后像>` 行 ——
-前像就是这份 patch 认为你手上应有的文件内容。一个 commit 的这 25 个 blob 全对上，
+前像就是这份 patch 认为你手上应有的文件内容。一个 commit 的这 27 个 blob 全对上，
 它就是基线；差一天也不叫"接近"。
 
 ```bash
@@ -37,18 +37,18 @@ awk '/^diff --git/{f=substr($3,3)} /^index /{h=$2; i=index(h,".."); print f, sub
     patches/cpu-afterburner.patch |
 while read p h; do
     [ "$(git rev-parse "$PIN:$p" | cut -c1-7)" = "$h" ] || { echo "对不上: $p"; exit 1; }
-done && echo "25/25 前像对上，这就是基线"
+done && echo "27/27 前像对上，这就是基线"
 ```
 
 > ⚠️ 切 hash 必须用 `index(h,"..")`，**不能写 `split($2,a,"..")`**：awk 里 `".."` 是
-> 正则"任意两个字符"，会把 hash 切成碎片，结果 0/25 全不匹配，让你误判基线错了。
+> 正则"任意两个字符"，会把 hash 切成碎片，结果 0/27 全不匹配，让你误判基线错了。
 
 **为什么不能拿"日期最接近"的 commit 顶替**：上游改动密集时，晚几周的 commit 上 patch
 里的大部分文件都已被改过，而 `git apply` 经常只对少数文件报失败，其余带 offset 静默
 通过——看着"只差一个 hunk，手改一下就行"，真实含义是"你在把旧改动往新代码上贴，大部分
 文件没有任何人验证过"。基线必须按 blob 哈希认。
 
-## 25 个文件，按主题分组
+## 27 个文件，按主题分组
 
 ### A. MUL_MAT_ID 负载切分（decode +5.7% / prefill +18.3%）
 
@@ -151,6 +151,22 @@ spec：`specs/ngram-lz.md`
 
 不依赖 draft 模型。混合 6 题上比 `ngram-simple` 高约 3.6 个百分点（+18.0% → +22.3%），
 代码 prompt 从 −2.4% 变为 +9%~+15%。运行时开关：`--spec-type ngram-lz`。
+
+### J. 稠密 prefill MUL_MAT 分块与 Q8_0 路径
+
+| 文件 | 改动 |
+|---|---|
+| `ggml/src/ggml-cpu/repack.cpp` | 重排路径 `forward_mul_mat`：prefill（`ne11 > 3`）每线程 16 块（原 4），decode（GEMV）保持 4；块边界仍对齐 `NB_COLS = 8` |
+| `ggml/src/ggml-cpu/arch/x86/quants.c` | `ggml_vec_dot_q8_0_q8_0` AVX2 路径 4 个独立累加器展开，隐藏单块循环的 FMA 延迟 |
+| `ggml/src/ggml-cpu/llamafile/sgemm.cpp` | Haswell 级 AVX2（无 AVX512）上 Q8_0×Q8_0 跳过 `tinyBLAS_Q0_AVX`，走 generic `vec_dot` 路径 |
+
+核心基准：**Nanbeige4.3-3B-Q4_K_M**（dense，22 层 × 2 loops）。对照官方 CPU 预编译版
+`b13792`（同上游 `4ce0974`）：pp512 **+10.6%**（46.13 → 51.04 t/s），tg64 持平
+（4.71 → 4.67 t/s；decode 双方都顶在 ~22 GB/s 内存带宽上）。
+
+分块数变化的依据：profile 显示 4 块/线程时 q4_K prefill 的线程耗时 max/median ≈ 1.15，
+且单块权重工作集大于每核 L2；16 块/线程后 q4_K GEMM 有效算力 766 → ~860 GFLOP/s，
+pp256 整图 barrier 等待从 ~14% 降到 ~5%。数据与命令见 `docs/cpu-model-benchmarks.md`。
 
 ## 活跃开关一览
 

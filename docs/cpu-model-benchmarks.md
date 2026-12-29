@@ -6,6 +6,59 @@
 记录本机（Xeon E5-2673 v3）上各量化模型的 **token 生成速度**，以及 `ngram-lz`
 自投机解码在不同模型上的收益。所有数据为 2026-12-08 实测。
 
+> 2026-12-29 起，**核心基准模型改为 Nanbeige4.3-3B-Q4_K_M**；下面 §0 是它对照官方 CPU
+> 预编译版的同批交替 A/B 数据，§2~§4 是此前多模型实验的历史记录。
+
+## 0. 核心基准：Nanbeige4.3-3B-Q4_K_M vs 官方 CPU 预编译版
+
+| 项目 | 值 |
+|---|---|
+| 模型 | `D:\llm_models\Nanbeige4.3-3B-Q4_K_M.gguf`（2.60 GiB，4.17B 参数） |
+| 架构 | dense looped transformer：22 个物理层 × `num_loops=2`，48 head / 8 kv head（GQA 6:1），vocab 166144 |
+| 量化分布 | 88 × Q4_K / 12 × Q5_K / 52 × Q6_K / 4 × Q8_0（Q4_K_M mixed） |
+| 官方对照 | GitHub release `b13792` 的 `llama-b13792-bin-win-cpu-x64.zip`（与源码树同上游 commit `4ce0974e7`） |
+| afterburner | 上游 `4ce0974` + 本仓库 patch，clang 23.1.7，`GGML_NATIVE=ON` |
+| 机器 | Xeon E5-2673 v3（12C/24T，AVX2/FMA），31.9 GB DDR3-1600 双通道 |
+
+复现命令（官方与 afterburner 完全相同）：
+
+```powershell
+llama-bench.exe -m D:\llm_models\Nanbeige4.3-3B-Q4_K_M.gguf `
+    -lm none -fa on -p 512 -n 64 -t 18 -r 1
+```
+
+测量方法：ABBA 交替 2 轮（每轮 official → afterburner → afterburner → official），
+每边 4 个样本取中位数；`-r 1` 单次重复，跨批次仍可能有 5~10% 绝对漂移。
+
+| 指标 | 官方 `b13792` | cpu-afterburner | 差异 |
+|---|---:|---:|---:|
+| pp512 (t/s) | 46.13（45.34~46.60） | **51.04**（49.04~51.12） | **+10.6%** |
+| tg64 (t/s) | 4.71（4.52~4.73） | 4.67（4.50~4.74） | −0.9%（噪声内） |
+
+24 线程补充 A/B（仅 pp512，ABBA 1 轮，每边 2 个样本）：官方 48.83 → afterburner **52.50**
+（**+7.5%**）。`pp` 是本次优化的主要收益来源。
+
+### 为什么 decode 只是持平
+
+`GGML_OPPROF=1` 对 afterburner 的 Nanbeige tg 聚合：**97.9% 的时间在 `MUL_MAT`**
+（q4_K 61.3% / q6_K 27.3% / q5_K 6.5% / q8_0 2.8%），各类型实得带宽都约
+**22.5~22.8 GB/s**。本机独立流式读微基准（2048 MiB，AVX2，t=12/18/24）实测上限
+**21.7~22.1 GB/s** —— decode 已经贴着 DRAM 带宽上限，没有免费余量可捡。
+另外 Nanbeige 的 `num_loops=2` 让同一套物理权重在每个 token 被读两次，
+每 token 约 4.4 GB 权重流量，这是模型结构决定的，不改量化/结构无法减少。
+
+### 本次改动（为什么 prefill 能快）
+
+profile 显示 pp256 的 `MUL_MAT` 占 ~93%，其中 q4_K 走 `repack.cpp` 的 x86 8x8 GEMM：
+原实现每线程只有 4 个动态块，块粒度约 150 行 × 512 token，既大于每核 256 KB L2，
+又让线程耗时分布 max/median ≈ **1.15**（q4_K 节点 barrier 等待约 14%）。把 prefill
+（`ne11 > 3`）改为 **每线程 16 块**后，块工作集落进 L2、线程可更细粒度领活：
+q4_K GEMM 有效算力 766 → ~863 GFLOP/s，q4_K 节点 barrier 等待降到 ~5%，
+pp256 整图耗时相对下降约 8%。decode 仍保留 4 块（GEMV 每块已很小且是带宽瓶颈）。
+
+同批补充 A/B（pp512，chunk-only vs chunk+Q8_0 改动）：Q8_0 路径改动再贡献 **+1.3%**
+（median 49.63 → 50.29 t/s）。
+
 ## 1. 测试环境
 
 | 项目 | 值 |

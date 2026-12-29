@@ -4727,10 +4727,13 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
         // disable for NUMA
         const bool disable_chunking = ggml_is_numa();
 
-        // 4x chunks per thread
+        // Finer dynamic chunks for prefill GEMM cut the barrier wait on heterogeneous
+        // cores (q4_K prefill showed max/median thread spread ~1.15 at 4x chunks).
+        // Decode (GEMV, 1 token) keeps 4x: its chunks are tiny and already bandwidth bound.
         const int64_t nr0 = ggml_nrows(op->src[0]);
+        const int     mm_chunks_per_thread = ne11 > 3 ? 16 : 4;
 
-        int     nth_scaled  = nth * 4;
+        int     nth_scaled  = nth * mm_chunks_per_thread;
         int64_t chunk_size0 = (nr0 + nth_scaled - 1) / nth_scaled;
         int64_t nchunk0     = (nr0 + chunk_size0 - 1) / chunk_size0;
 

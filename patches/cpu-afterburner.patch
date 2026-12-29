@@ -588,6 +588,53 @@ index 9a824d4..587cd28 100644
      // matrix multiplication with optional quantization scales
      // scale_a is F32, either a scalar or one value per output channel.
      // scale_b is an optional F32 scalar, the quantization scale of b.
+diff --git a/ggml/src/ggml-cpu/arch/x86/quants.c b/ggml/src/ggml-cpu/arch/x86/quants.c
+index 72a7519..5f125b5 100644
+--- a/ggml/src/ggml-cpu/arch/x86/quants.c
++++ b/ggml/src/ggml-cpu/arch/x86/quants.c
+@@ -1452,19 +1452,36 @@ void ggml_vec_dot_q8_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const voi
+     float sumf = 0;
+ 
+ #if defined(__AVX2__)
+-    // Initialize accumulator with zeros
+-    __m256 acc = _mm256_setzero_ps();
+-
+-    // Main loop
++    // 4 independent accumulators hide the FMA latency of the single-block loop
++    __m256 acc0 = _mm256_setzero_ps();
++    __m256 acc1 = _mm256_setzero_ps();
++    __m256 acc2 = _mm256_setzero_ps();
++    __m256 acc3 = _mm256_setzero_ps();
++
++    for (; ib + 3 < nb; ib += 4) {
++        const __m256 d0 = _mm256_set1_ps(GGML_CPU_FP16_TO_FP32(x[ib + 0].d) * GGML_CPU_FP16_TO_FP32(y[ib + 0].d));
++        const __m256 d1 = _mm256_set1_ps(GGML_CPU_FP16_TO_FP32(x[ib + 1].d) * GGML_CPU_FP16_TO_FP32(y[ib + 1].d));
++        const __m256 d2 = _mm256_set1_ps(GGML_CPU_FP16_TO_FP32(x[ib + 2].d) * GGML_CPU_FP16_TO_FP32(y[ib + 2].d));
++        const __m256 d3 = _mm256_set1_ps(GGML_CPU_FP16_TO_FP32(x[ib + 3].d) * GGML_CPU_FP16_TO_FP32(y[ib + 3].d));
++
++        const __m256 q0 = mul_sum_i8_pairs_float(_mm256_loadu_si256((const __m256i *)x[ib + 0].qs), _mm256_loadu_si256((const __m256i *)y[ib + 0].qs));
++        const __m256 q1 = mul_sum_i8_pairs_float(_mm256_loadu_si256((const __m256i *)x[ib + 1].qs), _mm256_loadu_si256((const __m256i *)y[ib + 1].qs));
++        const __m256 q2 = mul_sum_i8_pairs_float(_mm256_loadu_si256((const __m256i *)x[ib + 2].qs), _mm256_loadu_si256((const __m256i *)y[ib + 2].qs));
++        const __m256 q3 = mul_sum_i8_pairs_float(_mm256_loadu_si256((const __m256i *)x[ib + 3].qs), _mm256_loadu_si256((const __m256i *)y[ib + 3].qs));
++
++        acc0 = _mm256_fmadd_ps(d0, q0, acc0);
++        acc1 = _mm256_fmadd_ps(d1, q1, acc1);
++        acc2 = _mm256_fmadd_ps(d2, q2, acc2);
++        acc3 = _mm256_fmadd_ps(d3, q3, acc3);
++    }
++    __m256 acc = _mm256_add_ps(_mm256_add_ps(acc0, acc1), _mm256_add_ps(acc2, acc3));
+     for (; ib < nb; ++ib) {
+-        // Compute combined scale for the block
+         const __m256 d = _mm256_set1_ps(GGML_CPU_FP16_TO_FP32(x[ib].d) * GGML_CPU_FP16_TO_FP32(y[ib].d));
+         __m256i qx = _mm256_loadu_si256((const __m256i *)x[ib].qs);
+         __m256i qy = _mm256_loadu_si256((const __m256i *)y[ib].qs);
+ 
+         const __m256 q = mul_sum_i8_pairs_float(qx, qy);
+ 
+-        // Multiply q with scale and accumulate
+         acc = _mm256_fmadd_ps( d, q, acc );
+     }
+ 
 diff --git a/ggml/src/ggml-cpu/common.h b/ggml/src/ggml-cpu/common.h
 index 2c62e69..32096d8 100644
 --- a/ggml/src/ggml-cpu/common.h
@@ -828,6 +875,21 @@ index b9f67ba..774c64c 100644
  
  #ifdef GGML_USE_OPENMP
      GGML_PRINT_DEBUG("thread #%d compute-done cplan %p\n", state->ith, (const void *)cplan);
+diff --git a/ggml/src/ggml-cpu/llamafile/sgemm.cpp b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+index 629ad00..ff03e0e 100644
+--- a/ggml/src/ggml-cpu/llamafile/sgemm.cpp
++++ b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+@@ -4628,6 +4628,10 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
+     case GGML_TYPE_Q8_0: {
+         if (Btype != GGML_TYPE_Q8_0)
+            return false;
++#if defined(__AVX2__) && !defined(__AVX512F__)
++        // Haswell-class AVX2: generic vec_dot path beats tinyBLAS_Q0_AVX for Q8_0
++        return false;
++#endif
+ #if defined(__AVX2__) || defined(__AVX512F__) || defined(__AVX__)
+         tinyBLAS_Q0_AVX<block_q8_0, block_q8_0, float> tb{
+             k, (const block_q8_0 *)A, lda,
 diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
 index f188691..6449353 100644
 --- a/ggml/src/ggml-cpu/ops.cpp
@@ -1438,7 +1500,7 @@ index 22017df..59609cf 100644
  void ggml_compute_forward_add_rel_pos(const struct ggml_compute_params * params, struct ggml_tensor * dst);
  void ggml_compute_forward_rwkv_wkv6(const struct ggml_compute_params * params, struct ggml_tensor * dst);
 diff --git a/ggml/src/ggml-cpu/repack.cpp b/ggml/src/ggml-cpu/repack.cpp
-index 6624398..87385d5 100644
+index 6624398..aa82298 100644
 --- a/ggml/src/ggml-cpu/repack.cpp
 +++ b/ggml/src/ggml-cpu/repack.cpp
 @@ -15,9 +15,26 @@
@@ -1478,7 +1540,23 @@ index 6624398..87385d5 100644
                      return true;
                  }
              default:
-@@ -4806,6 +4826,10 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4707,10 +4727,13 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+         // disable for NUMA
+         const bool disable_chunking = ggml_is_numa();
+ 
+-        // 4x chunks per thread
++        // Finer dynamic chunks for prefill GEMM cut the barrier wait on heterogeneous
++        // cores (q4_K prefill showed max/median thread spread ~1.15 at 4x chunks).
++        // Decode (GEMV, 1 token) keeps 4x: its chunks are tiny and already bandwidth bound.
+         const int64_t nr0 = ggml_nrows(op->src[0]);
++        const int     mm_chunks_per_thread = ne11 > 3 ? 16 : 4;
+ 
+-        int     nth_scaled  = nth * 4;
++        int     nth_scaled  = nth * mm_chunks_per_thread;
+         int64_t chunk_size0 = (nr0 + nth_scaled - 1) / nth_scaled;
+         int64_t nchunk0     = (nr0 + chunk_size0 - 1) / chunk_size0;
+ 
+@@ -4806,6 +4829,10 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
          GGML_ASSERT(ne13 == 1);
          GGML_ASSERT(ne3  == 1);
  
@@ -1489,7 +1567,7 @@ index 6624398..87385d5 100644
          GGML_ASSERT(src1->type == GGML_TYPE_F32);
  
          // row groups
-@@ -4823,7 +4847,8 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4823,7 +4850,8 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
  
          GGML_ASSERT(params->wsize >=
                  (GGML_PAD(nbw3, sizeof(int64_t)) +
@@ -1499,7 +1577,7 @@ index 6624398..87385d5 100644
                  );
  
          auto * wdata          = (char *)params->wdata;
-@@ -4833,6 +4858,39 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4833,6 +4861,39 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
          auto * matrix_row_counts = (int64_t *) (wdata_src1_end);                                        // [n_as]
          struct mmid_row_mapping * matrix_rows = (struct mmid_row_mapping *) (matrix_row_counts + n_as); // [n_as][ne12]
  
@@ -1539,7 +1617,7 @@ index 6624398..87385d5 100644
          // src1: float32 => param type
          for (int64_t i12 = 0; i12 < ne12; ++i12) {
              for (int64_t i11 = ith; i11 < ne11; i11 += nth) {
-@@ -4865,11 +4923,28 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4865,11 +4926,28 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                      matrix_row_counts[i02] += 1;
                  }
              }
@@ -1569,7 +1647,7 @@ index 6624398..87385d5 100644
          for (int cur_a = 0; cur_a < n_as; ++cur_a) {
              const int64_t cne1 = matrix_row_counts[cur_a];
  
-@@ -4879,9 +4954,6 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4879,9 +4957,6 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
  
              const auto * src0_cur = (const char *) src0->data + cur_a*nb02;
  
@@ -1579,7 +1657,7 @@ index 6624398..87385d5 100644
              int64_t src0_cur_start = (ith * ne01) / nth;
              int64_t src0_cur_end   = ((ith + 1) * ne01) / nth;
  
-@@ -4896,7 +4968,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4896,7 +4971,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                  return;
              }
  
@@ -1588,7 +1666,7 @@ index 6624398..87385d5 100644
                  struct mmid_row_mapping row_mapping = MMID_MATRIX_ROW(cur_a, ir1);
  
                  const int id = row_mapping.i1;  // selected expert index
-@@ -4914,6 +4986,51 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4914,6 +4989,51 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                      src0_cur + src0_cur_start * nb01, src1_col, 1, src0_cur_end - src0_cur_start);
              }
          }

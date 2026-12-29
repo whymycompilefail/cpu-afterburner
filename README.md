@@ -1,6 +1,6 @@
 # cpu-afterburner
 
-**一台 CPU 上跑 MoE 推理和 TTS 的 llama.cpp，改到没有免费的性能可捡为止。**
+**一台 CPU 上跑 LLM 推理和 TTS 的 llama.cpp，改到没有免费的性能可捡为止。**
 
 加力燃烧不换发动机——往尾喷管里再注一次油，让同样的引擎多出推力。
 这个仓库干的是同一件事：**不换模型、不改架构、不动量化方案**，只改执行层
@@ -14,7 +14,7 @@
 
 ```
 llama.cpp/                     5,185 文件 —— 上游 4ce0974 + 本 patch 的结果
-patches/cpu-afterburner.patch  25 files, +1723 / -149,  116 KB —— 改动本身
+patches/cpu-afterburner.patch  27 files, +1755 / -157,  120 KB —— 改动本身
 scripts/setup.sh               cmake 配置 + 编译（不联网、不打 patch）
 scripts/verify-tree.sh         校验这棵树 = 基线 + patch，逐字节
 ```
@@ -67,15 +67,21 @@ bash scripts/verify-tree.sh
 ```
 
 它会去上游取 `4ce0974` 的树（只取 tree，不下载文件内容），然后按 blob 哈希比对，
-要求「与基线不同的文件恰好是 patch 里那 25 个」。这个脚本存在的意义是防止
+要求「与基线不同的文件恰好是 patch 里那 27 个」。这个脚本存在的意义是防止
 **源码副本静默腐化**——这正是当初不敢把源码放进仓库的理由，现在用一条命令解决。
 
 ---
 
 ## 改了什么
 
+> 当前核心基准模型：**Nanbeige4.3-3B-Q4_K_M**（dense，22 物理层 × 2 loops，4.17B 参数）。
+> 对照官方 CPU 预编译版 `b13792`（同上游 `4ce0974`）：pp512 **+10.6%**，tg 持平
+> （双方都顶在 ~22 GB/s 内存带宽上）。数据与复现命令见
+> [docs/cpu-model-benchmarks.md](docs/cpu-model-benchmarks.md)。
+
 | 主题 | 效果 | spec |
 |---|---|---|
+| **prefill MUL_MAT 分块 + Q8_0 路径** | Nanbeige 4.3 3B Q4：pp512 **+10.6%**，tg 持平 | [cpu-model-benchmarks](docs/cpu-model-benchmarks.md) |
 | **MUL_MAT_ID 负载切分** | decode **+5.7%** / prefill **+18.3%** | [mul-mat-id-load-balance](specs/mul-mat-id-load-balance.md) |
 | **per-op profiler** | 零开销，随时能看钱花在哪 | [op-profiler](specs/op-profiler.md) |
 | 自适应 flash attention | 按 KV 长度在 FA / legacy 间切 | [fa-auto-adaptive](specs/fa-auto-adaptive.md) |
@@ -177,5 +183,5 @@ profiler 给出的证据：`MUL_MAT_ID` 的 `max/mean = 1.173`（关键路径白
 ## License
 
 MIT。`llama.cpp/` 是上游 llama.cpp 的副本（同为 MIT，见 `llama.cpp/LICENSE`），
-我们的改动是 `patches/cpu-afterburner.patch` 里那 25 个文件。
+我们的改动是 `patches/cpu-afterburner.patch` 里那 27 个文件。
 移植部分（profiler）来自 smolmaxxing（同为 MIT），已在对应 spec 中标注。
