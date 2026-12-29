@@ -9,6 +9,12 @@
 *.gguf binary
 *.png binary
 
-# 例外：这 4 个 vendored JS 库在上游仓库里就是拿 CRLF 提交的。text=auto 会把它们
-# 改写成 LF，于是我们这棵树与上游就不再逐字节一致（审计靠 blob 哈希比对）。
-llama.cpp/tools/ui/src/lib/vendors/** -text
+# 例外：这些文件在上游仓库里就是拿 CRLF 提交的。text=auto 会把它们改写成 LF，
+# 于是我们这棵树与上游就不再逐字节一致（审计靠 blob 哈希比对）。
+# vendored JS 库（4 个）：
+llama.cpp/ui/apps/chat/src/lib/vendors/** -text
+# Windows 脚本（上游以 CRLF 提交）：
+llama.cpp/examples/sycl/*.bat -text
+llama.cpp/examples/sycl/*.ps1 -text
+llama.cpp/scripts/*.bat -text
+llama.cpp/scripts/*.ps1 -text

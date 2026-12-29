@@ -5,7 +5,7 @@
 #   BUILD=/d/build-cpu bash scripts/setup.sh    # 构建目录放别处（多个项目共用）
 #
 # 源码就在 llama.cpp/ 里：**不用联网，不用 clone 上游，不用打 patch**。
-# 这棵树 = 上游 e351231（2026-09-25）+ patches/cpu-afterburner.patch，逐字节等价。
+# 这棵树 = 上游 4ce0974 + patches/cpu-afterburner.patch，逐字节等价。
 # 想自己核这件事（而不是信这句话），跑 scripts/verify-tree.sh。
 set -euo pipefail
 

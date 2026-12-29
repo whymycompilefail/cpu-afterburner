@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 校验 llama.cpp/ 这棵树确实等于「上游 e351231 + patches/cpu-afterburner.patch」。
+# 校验 llama.cpp/ 这棵树确实等于「上游 4ce0974 + patches/cpu-afterburner.patch」。
 #
 #   bash scripts/verify-tree.sh
 #
@@ -13,7 +13,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BASE=e351231c4f4cdd89c88e696c46d0eb718c9e0ab5
+BASE=4ce0974e706b419540b3b3e94d08210963761654
 PATCH="$HERE/patches/cpu-afterburner.patch"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/verify-tree.XXXXXX")"
 trap 'rm -rf "$WORK" 2>/dev/null || true' EXIT

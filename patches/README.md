@@ -1,41 +1,26 @@
 # patch 说明
 
 ```
-cpu-afterburner.patch     24 files changed, 1792 insertions(+), 196 deletions(-)   127 KB
+cpu-afterburner.patch     25 files changed, 1723 insertions(+), 149 deletions(-)   116 KB
 ```
 
-> 2026-11-18 起，**源码已随仓库分发**（`llama.cpp/`，3,453 文件）。这份 patch 现在是
-> 两件事：改动记录（review 用）+ 换上游版本时的重放工具。想确认那棵树没被私自改过，
-> 跑 `scripts/verify-tree.sh`，它会要求「与基线不同的文件恰好是 patch 里声明的那些」。
-> 下面"怎么自己验基线"那节仍然有用——它是那个脚本的原理，也是换新上游版本时的做法。
+> **源码已随仓库分发**（`llama.cpp/`，5,185 文件，不含上游 `docs/` 与 `models/`）。这份
+> patch 现在是两件事：改动记录（review 用）+ 换上游版本时的重放工具。想确认那棵树没被
+> 私自改过，跑 `scripts/verify-tree.sh`，它会要求「与基线不同的文件恰好是 patch 里声明的
+> 那些」。下面"怎么自己验基线"那节仍然有用——它是那个脚本的原理，也是换新上游版本时的做法。
 
 ## 基线
 
 | | |
 |---|---|
-| 上游 commit | `e351231c4f4cdd89c88e696c46d0eb718c9e0ab5` |
-| 日期 | 2026-09-25（官方 master 上真实存在） |
-| patch 相对谁生成 | 本地快照 `c649f60`（flatten 后的工作树） |
+| 上游 commit | `4ce0974e706b419540b3b3e94d08210963761654` |
+| 日期 | 2026-12-28（官方 master 上真实存在） |
+| patch 相对谁生成 | 上游该 commit 的 GitHub archive 工作树（去掉 `docs/`、`models/`） |
+| 仓库源码树 | 上述工作树 + `cpu-afterburner.patch`，逐字节等价 |
 
-`c649f60` 是把 fork 从独立仓库 flatten 进上层项目时产生的提交，**只存在于我们本地的
-fork 历史里**（`D:\llama.cpp-fork-history.git`），官方仓库没有。我们的快照就是 `e351231`
-的工作树：3639 个同路径文件**逐字节相同**，只少 3 个与源码无关的文件
-（`build-xcframework.sh`、一个 Xcode plist、一个 bench log）。所以 patch 可以直接打在
-`e351231` 上，不需要先复刻 flatten。实测过：
-
-```bash
-git --work-tree=/tmp/base checkout e351231 -- $(patch 里的 20 个路径)
-cd /tmp/base && git init -q . && git apply --check /path/to/cpu-afterburner.patch   # 通过
-```
-
-> ⚠️ **这里早先写的是 `5096f2a`，那是错的。** `5096f2a` 是我们**自建**的快照 commit
-> （`author baseline@local`、无 parent、工作区在 `llama.cpp-master/` 下），官方仓库里
-> 根本没有这个对象：`git fetch https://github.com/ggml-org/llama.cpp 5096f2a` 会报
-> `not our ref`。拿它去 `git checkout` 必然失败。
->
-> 这个错误在 setup 脚本里躺了很久没被发现，因为当初的"验证编译"用的是 `git archive`
-> 导出的树，**从没跑过脚本本身**。现在的基线是拿 patch 里 20 个文件的前像 blob 在官方
-> 历史里反查出来的：只有一个 commit（`e351231`，2026-09-25）能让这 20 个文件同时对上。
+当前上游基线是直接拿官方 archive 解压后生成的，不需要复刻任何本地快照。源码树里所有
+文件的 blob 哈希都与上游一致（上游以 CRLF 提交的 4 个 vendor JS 文件与 9 个 Windows
+脚本在 `.gitattributes` 里标了 `-text`，其余统一 LF）。
 
 **别打在别的 commit 上**。上游 `ggml/src/ggml-cpu/` 每周都在重构，打不上时 `git apply`
 报的位置会跟你说"某个不相干的函数对不上"，很容易误判成 patch 坏了。
@@ -43,31 +28,27 @@ cd /tmp/base && git init -q . && git apply --check /path/to/cpu-afterburner.patc
 ## 怎么自己验基线（别看日期）
 
 判据不是"哪个 commit 离得近"，而是 patch 自己写下的 `index <前像>..<后像>` 行 ——
-前像就是这份 patch 认为你手上应有的文件内容。一个 commit 的这 20 个 blob 全对上，
+前像就是这份 patch 认为你手上应有的文件内容。一个 commit 的这 25 个 blob 全对上，
 它就是基线；差一天也不叫"接近"。
 
 ```bash
-PIN=e351231c4f4cdd89c88e696c46d0eb718c9e0ab5
+PIN=4ce0974e706b419540b3b3e94d08210963761654
 awk '/^diff --git/{f=substr($3,3)} /^index /{h=$2; i=index(h,".."); print f, substr(h,1,i-1)}' \
     patches/cpu-afterburner.patch |
 while read p h; do
     [ "$(git rev-parse "$PIN:$p" | cut -c1-7)" = "$h" ] || { echo "对不上: $p"; exit 1; }
-done && echo "20/20 前像对上，这就是基线"
+done && echo "25/25 前像对上，这就是基线"
 ```
 
 > ⚠️ 切 hash 必须用 `index(h,"..")`，**不能写 `split($2,a,"..")`**：awk 里 `".."` 是
-> 正则"任意两个字符"，会把 hash 切成碎片，结果 0/20 全不匹配，让你误判基线错了。
+> 正则"任意两个字符"，会把 hash 切成碎片，结果 0/25 全不匹配，让你误判基线错了。
 
-**为什么不能拿"日期最接近"的 commit 顶替**：实测取 `23f7aab`（2026-10-16，比基线晚
-21 天），20 个文件里已有 **17 个**被上游改过。但 `git apply` 只报 **2 个**文件失败
-（`include/llama.h`、`src/llama-context.cpp`，都落在 KV cache 的 `type_k`/`type_v` 那段，
-也正是本 patch 改动最密集的地方）；其余 15 个是**带 offset 静默通过**的。
+**为什么不能拿"日期最接近"的 commit 顶替**：上游改动密集时，晚几周的 commit 上 patch
+里的大部分文件都已被改过，而 `git apply` 经常只对少数文件报失败，其余带 offset 静默
+通过——看着"只差一个 hunk，手改一下就行"，真实含义是"你在把旧改动往新代码上贴，大部分
+文件没有任何人验证过"。基线必须按 blob 哈希认。
 
-这是最坏的失败形状：看着"只差一个 hunk，手改一下就行"，真实含义是"你在把 9 月的改动
-往 10 月的代码上贴，其中 15 个文件没有任何人验证过"。手补那个 hunk，等于自己写一段
-零测试覆盖的移植代码。
-
-## 20 个文件，按主题分组
+## 25 个文件，按主题分组
 
 ### A. MUL_MAT_ID 负载切分（decode +5.7% / prefill +18.3%）
 
@@ -131,9 +112,10 @@ spec：`specs/legacy-quant-v-op.md`
 
 | 文件 | 改动 |
 |---|---|
-| `tools/mtmd/clip.cpp` | 图按**真实帧数**构建；尾部窗口不再付整个 attention 窗口的代价，也不需要 code-0 padding 和后续裁剪 |
-| `tools/mtmd/models/models.h` | `clip_graph_qwen3tts_gen` 增加 `n_frames` 成员 |
+| `tools/mtmd/models/models.h` | `mtmd_graph_qwen3tts_gen` 增加 `n_frames` 成员 |
 | `tools/mtmd/models/qwen3tts-gen.cpp` | 用真实 `n_frames` 建张量，加 `GGML_ASSERT(n_frames > 0 && n_frames <= wav_tfm_swa)` |
+| `tools/mtmd/mtmd-graph.cpp` | GEN_WAV 从 `codes` 数量推真实帧数传入图构建器 |
+| `tools/mtmd/mtmd-subcontext.cpp` | 不再为窗口尾补齐 code-0 padding，也无需事后裁剪 |
 
 spec：`specs/tts-gen-wav-window.md`
 
@@ -143,7 +125,7 @@ spec：`specs/tts-gen-wav-window.md`
 
 | 文件 | 改动 |
 |---|---|
-| `tools/tts/tts.cpp` | `+215` `@spk=<path>` 切换 speaker 参考、`@seed=<n>` 重播种 sampler 与音频码 RNG；sampler 生命周期归本处管理；`n_threads` 透传给 mtmd |
+| `tools/tts/tts.cpp` | 常驻循环与 `@spk=<path>` 切换 speaker 参考、`@seed=<n>` 重播种 sampler 与音频码 RNG；线程数透传给 mtmd |
 
 spec：`specs/tts-resident-loop-and-control.md`
 
@@ -195,4 +177,4 @@ spec：`specs/ngram-lz.md`
   未写任何生产代码"，只做了测量。放在 `specs/` 里是为了保留"量化点积是每元素指令成本
   受限"这个结论的来历，不代表仓库里有对应代码。
 - **不含权重，不含题池，不含构建产物**。
-- **不含上游代码**。这个仓库只有 patch + 脚本，源码由 `scripts/setup.sh` 重建。
+- **不含上游代码**（上游源码已经在仓库的 `llama.cpp/` 里）。

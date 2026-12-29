@@ -1,8 +1,8 @@
 diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
-index 2b307c5..b11e8bc 100644
+index 592758d..97ad2ac 100644
 --- a/common/CMakeLists.txt
 +++ b/common/CMakeLists.txt
-@@ -93,6 +93,8 @@ add_library(${TARGET}
+@@ -97,6 +97,8 @@ add_library(${TARGET}
      log.h
      ngram-cache.cpp
      ngram-cache.h
@@ -12,10 +12,10 @@ index 2b307c5..b11e8bc 100644
      ngram-map.h
      ngram-mod.cpp
 diff --git a/common/arg.cpp b/common/arg.cpp
-index 63e3427..c840c8e 100644
+index 2492d23..6ea833b 100644
 --- a/common/arg.cpp
 +++ b/common/arg.cpp
-@@ -1763,6 +1763,22 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -1858,6 +1858,22 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                                     string_format("error: unknown value for --flash-attn: '%s'\n", value.c_str()));
                             }
                         }).set_env("LLAMA_ARG_FLASH_ATTN"));
@@ -38,7 +38,7 @@ index 63e3427..c840c8e 100644
      add_opt(common_arg(
          {"-p", "--prompt"}, "PROMPT",
          "prompt to start generation with; for system message, use -sys",
-@@ -4282,6 +4298,44 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -4578,6 +4594,44 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
          }
      ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
  
@@ -84,10 +84,10 @@ index 63e3427..c840c8e 100644
          {"--spec-ngram-simple-size-n"}, "N",
          string_format("ngram size N for ngram-simple speculative decoding, length of lookup n-gram (default: %d)", params.speculative.ngram_simple.size_n),
 diff --git a/common/common.cpp b/common/common.cpp
-index a316b2a..d1bfa3a 100644
+index 4e01fff..eaf0407 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
-@@ -1740,6 +1740,8 @@ struct llama_context_params common_context_params_to_llama(const common_params &
+@@ -2362,6 +2362,8 @@ struct llama_context_params common_context_params_to_llama(const common_params &
      cparams.pooling_type      = params.pooling_type;
      cparams.attention_type    = params.attention_type;
      cparams.flash_attn_type   = params.flash_attn_type;
@@ -97,18 +97,18 @@ index a316b2a..d1bfa3a 100644
      cparams.cb_eval_user_data = params.cb_eval_user_data;
      cparams.offload_kqv       = !params.no_kv_offload;
 diff --git a/common/common.h b/common/common.h
-index 39f855c..aeb8258 100644
+index 8eded7e..3300996 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -180,6 +180,7 @@ enum common_speculative_type {
-     COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V, // self-speculative decoding with n-gram keys and 4 m-gram values
+@@ -192,6 +192,7 @@ enum common_speculative_type {
+     COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V,  // self-speculative decoding with n-gram keys and 4 m-gram values
      COMMON_SPECULATIVE_TYPE_NGRAM_MOD,
-     COMMON_SPECULATIVE_TYPE_NGRAM_CACHE,   // self-speculative decoding with 3-level n-gram cache
-+    COMMON_SPECULATIVE_TYPE_NGRAM_LZ,      // LZ-style multi-order n-gram self-speculative decoding
-     COMMON_SPECULATIVE_TYPE_COUNT          // number of types, unknown type
+     COMMON_SPECULATIVE_TYPE_NGRAM_CACHE,    // self-speculative decoding with 3-level n-gram cache
++    COMMON_SPECULATIVE_TYPE_NGRAM_LZ,       // LZ-style multi-order n-gram self-speculative decoding
+     COMMON_SPECULATIVE_TYPE_COUNT           // number of types, unknown type
  };
  
-@@ -367,6 +368,13 @@ struct common_params_speculative_ngram_cache {
+@@ -400,6 +401,13 @@ struct common_params_speculative_ngram_cache {
      std::string lookup_cache_dynamic; // path of dynamic ngram cache file for lookup decoding
  };
  
@@ -122,7 +122,7 @@ index 39f855c..aeb8258 100644
  struct common_params_speculative {
      std::vector<enum common_speculative_type> types = { COMMON_SPECULATIVE_TYPE_NONE };
  
-@@ -382,6 +390,7 @@ struct common_params_speculative {
+@@ -415,6 +423,7 @@ struct common_params_speculative {
      common_params_speculative_ngram_map ngram_map_k4v;
  
      common_params_speculative_ngram_cache ngram_cache;
@@ -130,7 +130,7 @@ index 39f855c..aeb8258 100644
  
      bool has_dft() const {
          return !draft.mparams.empty();
-@@ -498,6 +507,10 @@ struct common_params {
+@@ -536,6 +545,10 @@ struct common_params {
      enum llama_attention_type    attention_type    = LLAMA_ATTENTION_TYPE_UNSPECIFIED; // attention type for embeddings
      enum llama_flash_attn_type   flash_attn_type   = LLAMA_FLASH_ATTN_TYPE_AUTO; // whether to use Flash Attention
  
@@ -356,28 +356,28 @@ index 0000000..b5f194b
 +    std::unordered_map<uint64_t, std::vector<uint32_t>> index;
 +};
 diff --git a/common/speculative.cpp b/common/speculative.cpp
-index 6fdfa4d..d5a2ebd 100644
+index 189d4cb..91c6393 100644
 --- a/common/speculative.cpp
 +++ b/common/speculative.cpp
-@@ -6,6 +6,7 @@
- #include "llama.h"
+@@ -7,6 +7,7 @@
+ #include "../src/llama-ext.h"
  #include "log.h"
  #include "ngram-cache.h"
 +#include "ngram-lz.h"
  #include "ngram-map.h"
  #include "ngram-mod.h"
  #include "sampling.h"
-@@ -41,7 +42,8 @@ const std::map<std::string, common_speculative_type> common_speculative_type_fro
-     {"ngram-map-k",   COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K},
-     {"ngram-map-k4v", COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V},
-     {"ngram-mod",     COMMON_SPECULATIVE_TYPE_NGRAM_MOD},
--    {"ngram-cache",   COMMON_SPECULATIVE_TYPE_NGRAM_CACHE}
-+    {"ngram-cache",   COMMON_SPECULATIVE_TYPE_NGRAM_CACHE},
-+    {"ngram-lz",      COMMON_SPECULATIVE_TYPE_NGRAM_LZ}
+@@ -83,7 +84,8 @@ const std::map<std::string, common_speculative_type> common_speculative_type_fro
+     {"ngram-map-k",    COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K},
+     {"ngram-map-k4v",  COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V},
+     {"ngram-mod",      COMMON_SPECULATIVE_TYPE_NGRAM_MOD},
+-    {"ngram-cache",    COMMON_SPECULATIVE_TYPE_NGRAM_CACHE}
++    {"ngram-cache",    COMMON_SPECULATIVE_TYPE_NGRAM_CACHE},
++    {"ngram-lz",       COMMON_SPECULATIVE_TYPE_NGRAM_LZ}
  };
  
  static std::string common_speculative_get_devices_str(const std::vector<ggml_backend_dev_t> & devices) {
-@@ -2039,6 +2041,105 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
+@@ -2795,6 +2797,105 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
      }
  };
  
@@ -425,7 +425,7 @@ index 6fdfa4d..d5a2ebd 100644
 +        sinfo.cooldown     = 0;
 +    }
 +
-+    bool process(const llama_batch & /*batch*/) override {
++    bool process(const common_batch & /*batch*/) override {
 +        return true;
 +    }
 +
@@ -483,15 +483,15 @@ index 6fdfa4d..d5a2ebd 100644
  struct common_speculative_impl_ngram_cache : public common_speculative_impl {
      common_params_speculative_ngram_cache params;
  
-@@ -2254,6 +2355,7 @@ std::string common_speculative_type_to_str(common_speculative_type type) {
-         case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V: return "ngram-map-k4v";
-         case COMMON_SPECULATIVE_TYPE_NGRAM_MOD:     return "ngram-mod";
-         case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE:   return "ngram-cache";
-+        case COMMON_SPECULATIVE_TYPE_NGRAM_LZ:      return "ngram-lz";
-         default:                                    return "unknown";
+@@ -3013,6 +3114,7 @@ std::string common_speculative_type_to_str(common_speculative_type type) {
+         case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V:  return "ngram-map-k4v";
+         case COMMON_SPECULATIVE_TYPE_NGRAM_MOD:      return "ngram-mod";
+         case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE:    return "ngram-cache";
++        case COMMON_SPECULATIVE_TYPE_NGRAM_LZ:       return "ngram-lz";
+         default:                                     return "unknown";
      }
  }
-@@ -2357,6 +2459,9 @@ int32_t common_speculative_n_max(const common_params_speculative * spec) {
+@@ -3116,6 +3218,9 @@ int32_t common_speculative_n_max(const common_params_speculative * spec) {
              case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE:
                  n_max = std::max(n_max, (int32_t) 8);
                  break;
@@ -501,12 +501,12 @@ index 6fdfa4d..d5a2ebd 100644
              case COMMON_SPECULATIVE_TYPE_NONE:
              case COMMON_SPECULATIVE_TYPE_COUNT:
                  break;
-@@ -2627,10 +2732,11 @@ common_speculative * common_speculative_init(common_params_speculative & params,
+@@ -3408,10 +3513,11 @@ common_speculative * common_speculative_init(common_params_speculative & params,
          };
  
          // when adding a new type - update here the logic above
--        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 11);
-+        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 12);
+-        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 13);
++        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 14);
  
          // this list here defines the priority of the speculators
          // the one with highest priority are listed first
@@ -514,7 +514,7 @@ index 6fdfa4d..d5a2ebd 100644
          add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE);
          add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K);
          add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V);
-@@ -2706,6 +2812,11 @@ common_speculative * common_speculative_init(common_params_speculative & params,
+@@ -3519,6 +3625,11 @@ common_speculative * common_speculative_init(common_params_speculative & params,
                          std::make_unique<common_speculative_impl_ngram_mod>(config.params, n_seq));
                  break;
              }
@@ -524,13 +524,21 @@ index 6fdfa4d..d5a2ebd 100644
 +                break;
 +            }
              case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE: {
-                 auto state = create_state_ngram_cache(
-                         config, n_seq,
+                 impls.push_back(create_state_ngram_cache(config, n_seq));
+                 break;
+@@ -3542,6 +3653,7 @@ common_speculative * common_speculative_init(common_params_speculative & params,
+             case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V:
+             case COMMON_SPECULATIVE_TYPE_NGRAM_MOD:
+             case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE:
++            case COMMON_SPECULATIVE_TYPE_NGRAM_LZ:
+                 return false;
+             default:
+                 return true;
 diff --git a/conversion/base.py b/conversion/base.py
-index 5561481..bb00043 100644
+index d8fae5e..b1b0b06 100644
 --- a/conversion/base.py
 +++ b/conversion/base.py
-@@ -1720,6 +1720,11 @@ class TextModel(ModelBase):
+@@ -2355,6 +2355,11 @@ class TextModel(ModelBase):
          if chkhsh == "347715f544604f9118bb75ed199f68779f423cabb20db6de6f31b908d04d7821":
              # ref: https://huggingface.co/deepseek-ai/deepseek-coder-6.7b-base
              res = "deepseek-coder"
@@ -543,12 +551,12 @@ index 5561481..bb00043 100644
              # ref: https://huggingface.co/tiiuae/falcon-7b
              res = "falcon"
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
-index 224bdef..c9a651d 100644
+index 9a824d4..587cd28 100644
 --- a/ggml/include/ggml.h
 +++ b/ggml/include/ggml.h
-@@ -601,6 +601,12 @@ extern "C" {
+@@ -437,6 +437,12 @@ extern "C" {
  
-         GGML_OP_GLU,
+         GGML_OP_SIGMOID_BACK,
  
 +        // [CPU-SPEC] Spec 03: transposed-quantized matmul used by the legacy attention path
 +        //   when the V cache is quantized. dst = sum_t kq[t] * to_float(v[., t, .]),
@@ -559,7 +567,7 @@ index 224bdef..c9a651d 100644
          GGML_OP_COUNT,
      };
  
-@@ -1484,6 +1490,20 @@ extern "C" {
+@@ -1342,6 +1348,20 @@ extern "C" {
              struct ggml_tensor  * a,
              struct ggml_tensor  * b);
  
@@ -577,11 +585,11 @@ index 224bdef..c9a651d 100644
 +            struct ggml_tensor  * kq,
 +            struct ggml_tensor  * v);
 +
-     // change the precision of a matrix multiplication
-     // set to GGML_PREC_F32 for higher precision (useful for phi-2)
-     GGML_DEPRECATED(GGML_API void ggml_mul_mat_set_prec(
+     // matrix multiplication with optional quantization scales
+     // scale_a is F32, either a scalar or one value per output channel.
+     // scale_b is an optional F32 scalar, the quantization scale of b.
 diff --git a/ggml/src/ggml-cpu/common.h b/ggml/src/ggml-cpu/common.h
-index abbadc3..60f2b0d 100644
+index 2c62e69..32096d8 100644
 --- a/ggml/src/ggml-cpu/common.h
 +++ b/ggml/src/ggml-cpu/common.h
 @@ -9,6 +9,16 @@
@@ -602,10 +610,10 @@ index abbadc3..60f2b0d 100644
  
  #include <utility>
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index 8bb0ff7..6a6126f 100644
+index b9f67ba..774c64c 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.c
 +++ b/ggml/src/ggml-cpu/ggml-cpu.c
-@@ -1560,6 +1560,11 @@ static void ggml_compute_forward_mul_mat_id(
+@@ -1743,6 +1743,11 @@ static void ggml_compute_forward_mul_mat_id(
      const int ith = params->ith;
      const int nth = params->nth;
  
@@ -617,7 +625,7 @@ index 8bb0ff7..6a6126f 100644
      const enum ggml_type type = src0->type;
  
      const bool src1_cont = ggml_is_contiguous(src1);
-@@ -2041,6 +2046,10 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
+@@ -2235,6 +2240,10 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
                  bool masked = t != 0;
                  ggml_compute_forward_flash_attn_back(params, masked, tensor);
              } break;
@@ -628,7 +636,7 @@ index 8bb0ff7..6a6126f 100644
          case GGML_OP_SSM_CONV:
              {
                  ggml_compute_forward_ssm_conv(params, tensor);
-@@ -2431,6 +2440,7 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
+@@ -2627,6 +2636,7 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
          case GGML_OP_TOP_K:
          case GGML_OP_FLASH_ATTN_EXT:
          case GGML_OP_FLASH_ATTN_BACK:
@@ -636,7 +644,7 @@ index 8bb0ff7..6a6126f 100644
          case GGML_OP_SSM_CONV:
          case GGML_OP_SSM_SCAN:
          case GGML_OP_LIGHTNING_INDEXER:
-@@ -3009,6 +3019,43 @@ struct ggml_cplan ggml_graph_plan(
+@@ -3205,6 +3215,43 @@ struct ggml_cplan ggml_graph_plan(
  
                          cur += MAX(prefill, decode);
                      } break;
@@ -680,7 +688,7 @@ index 8bb0ff7..6a6126f 100644
                  case GGML_OP_FLASH_ATTN_BACK:
                      {
                          const int64_t    D = node->src[0]->ne[0];
-@@ -3067,6 +3114,60 @@ struct ggml_cplan ggml_graph_plan(
+@@ -3264,6 +3311,60 @@ struct ggml_cplan ggml_graph_plan(
      return cplan;
  }
  
@@ -741,7 +749,7 @@ index 8bb0ff7..6a6126f 100644
  
  // Try to fuse the current node with subsequent nodes for better performance.
  // Returns the number of nodes skipped by fusion (>=1), or 0 if no fusion was applied.
-@@ -3110,8 +3211,15 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+@@ -3307,8 +3408,15 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
      struct ggml_compute_state * state = (struct ggml_compute_state *) data;
      struct ggml_threadpool    * tp    = state->threadpool;
  
@@ -757,7 +765,7 @@ index 8bb0ff7..6a6126f 100644
  
  #ifdef GGML_USE_CPU_RISCV64_SPACEMIT
      ggml_backend_cpu_riscv64_spacemit_set_numa_thread_affinity(state->ith);
-@@ -3146,6 +3254,11 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+@@ -3343,6 +3451,11 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
              continue;
          }
  
@@ -769,7 +777,7 @@ index 8bb0ff7..6a6126f 100644
          // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
          // Try fused ops, fall back to normal compute
          const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
-@@ -3161,10 +3274,50 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+@@ -3358,10 +3471,50 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
              tp->ec    = GGML_STATUS_ABORTED;
          }
  
@@ -821,10 +829,10 @@ index 8bb0ff7..6a6126f 100644
  #ifdef GGML_USE_OPENMP
      GGML_PRINT_DEBUG("thread #%d compute-done cplan %p\n", state->ith, (const void *)cplan);
 diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
-index ba00a0a..47fc78a 100644
+index f188691..6449353 100644
 --- a/ggml/src/ggml-cpu/ops.cpp
 +++ b/ggml/src/ggml-cpu/ops.cpp
-@@ -8611,6 +8611,179 @@ void ggml_compute_forward_top_k(
+@@ -9197,6 +9197,264 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
      }
  }
  
@@ -832,32 +840,22 @@ index ba00a0a..47fc78a 100644
 +// Why this block exists:
 +//   In decode, a GQA model maps several query heads to one kv head, but the f16 attention kernel
 +//   loops  {for each q row} {for each token}  - so every query head of a kv group re-reads the
-+//   whole K/V of that group. Measured KV traffic multiplier on this machine (ctx=8192, t=12):
-+//     alpha ~ 2.2 for Qwen3-0.6B (GQA ratio 2), ~3.4 for Qwen3-4B / glm-edge-4b (ratio 4)
-+//   at ctx=8192 this is what makes FA ~2x slower than the legacy attention path.
-+//   Evidence: ctest/benchmark_results.md S12 and S12.7.
++//   whole K/V of that group. The fix swaps the loop order inside a kv group: read each K/V row
++//   once, then hand it to every query head of that group.
 +//
-+// The fix swaps the loop order inside a kv group: read each K/V row once, then hand it to every
-+// query head of that group. KV traffic multiplier goes from the GQA ratio down to 1.
-+//
-+// Scope: pure single-row decode only (neq1 == 1 && neq3 == 1). Everything else falls back to the
-+// unmodified kernel - the exact list is in the `use_gqa` predicate further down.
++//   Upstream rewrite (fb89eb9): one_chunk now accumulates in f32 and supports kv_rows / bias /
++//   bias_idxs. The grouped kernel below mirrors that arithmetic (ggml_fa_gqa_step) and stays out
++//   of the way of the new features (predicate excludes kv_rows, bias, bias_idxs). Scope is still
++//   pure single-row decode only (neq1 == 1 && neq3 == 1).
 +// Roll back without recompiling: LLAMA_FA_GQA=0.
 +// ----------------------------------------------------------------------------------------------
 +
-+// Upper bounds for the on-stack scratch used by the grouped kernel. These run on pool worker
-+// threads, so we cap both the number of simultaneously live accumulators and their width instead
-+// of using heap allocation on the hot path. Models beyond these bounds simply fall back.
-+static constexpr int64_t FA_GQA_MAX_RK2  =    8; // max query heads per kv head (Qwen2/3-72B=8, Gemma=8)
-+static constexpr int64_t FA_GQA_MAX_DV   =  256; // max value head dim
-+static constexpr int64_t FA_GQA_MAX_QROW = 1024; // max bytes for one converted Q row (DK * widest vec_dot type)
-+
-+// Minimum context length for the grouped kernel to pay off. See the `use_gqa` predicate for the
-+// measurement behind this number (ctx<=2048 is slower with grouping, ctx>=4096 is faster).
-+static constexpr int64_t FA_GQA_MIN_TOKENS = 4096;
++static constexpr int64_t FA_GQA_MAX_RK2    =    8; // max query heads per kv head
++static constexpr int64_t FA_GQA_MAX_DV     =  256; // max value head dim
++static constexpr int64_t FA_GQA_MAX_QROW   = 1024; // max bytes for one converted Q row
++static constexpr int64_t FA_GQA_MIN_TOKENS = 4096; // grouping only pays off for long contexts
 +
 +static bool ggml_fa_gqa_enabled(void) {
-+    // Read once, never on the hot path.
 +    static const bool enabled = []() {
 +        const char * env = getenv("LLAMA_FA_GQA");
 +        return !(env && atoi(env) == 0);
@@ -869,18 +867,12 @@ index ba00a0a..47fc78a 100644
 +    return (n + 31) & ~(size_t) 31;
 +}
 +
-+// The per-(query head, token) arithmetic of the f16 attention kernel, extracted verbatim from the
-+// ic-loop of ggml_compute_forward_flash_attn_ext_f16_one_chunk(). Both that kernel and the grouped
-+// kernel below call this single copy, so the two cannot drift apart. Do not "improve" anything in
-+// here: reordering these operations changes rounding and breaks bit-exactness, which is the only
-+// correctness check available on this machine (llama-perplexity segfaults here).
-+static inline void ggml_fa_f16_step(
++static inline void ggml_fa_gqa_step(
 +        const int64_t DK, const int64_t DV,
 +        const float scale, const float logit_softcap,
 +        ggml_vec_dot_t kq_vec_dot, ggml_to_float_t v_to_float, const ggml_type v_type,
-+        const char * k_data, const char * v_data, const ggml_fp16_t * Q_q, const float mv,
-+        float * V32, float * VKQ32, ggml_fp16_t * VKQ16,
-+        float & S, float & M) {
++        const char * k_data, const char * v_data, const char * Q_q, const float mv,
++        float * V32, float * VKQ32, float & S, float & M) {
 +
 +    float s; // KQ value
 +
@@ -899,177 +891,46 @@ index ba00a0a..47fc78a 100644
 +    float ms = 1.0f; // upon new higher max val, scale VKQ and KQ sum with this value
 +    float vs = 1.0f; // post-softmax KQ value, expf(s - M)
 +
-+    if (v_type == GGML_TYPE_F16) {
-+        if (s > M) {
-+            // s is new maximum, ms < 1.0f, vs == expf(s - s) == 1.0f
-+            M = s;
-+            ms = expf(Mold - M);
++    if (s > M) {
++        // s is new maximum, ms < 1.0f, vs == expf(s - s) == 1.0f
++        M = s;
++        ms = expf(Mold - M);
 +
-+            // V = V*expf(Mold - M)
-+            ggml_vec_scale_f16(DV, VKQ16, ms);
-+        } else {
-+            // no new maximum, ms == 1.0f, vs != 1.0f
-+            vs = expf(s - M);
-+        }
-+
-+        // V += v*expf(s - M)
-+        ggml_vec_mad_f16(DV, VKQ16, (const ggml_fp16_t *) v_data, vs);
++        // V = V*expf(Mold - M)
++        ggml_vec_scale_f32(DV, VKQ32, ms);
 +    } else {
-+        if (s > M) {
-+            // s is new maximum, ms < 1.0f, vs == expf(s - s) == 1.0f
-+            M = s;
-+            ms = expf(Mold - M);
++        // no new maximum, ms == 1.0f, vs != 1.0f
++        vs = expf(s - M);
++    }
 +
-+            // V = V*expf(Mold - M)
-+            ggml_vec_scale_f32(DV, VKQ32, ms);
-+        } else {
-+            // no new maximum, ms == 1.0f, vs != 1.0f
-+            vs = expf(s - M);
-+        }
-+
-+        // V += v*expf(s - M)
-+        if (v_to_float) {
-+            v_to_float(v_data, V32, DV);
-+            ggml_vec_mad_f32(DV, VKQ32, V32, vs);
-+        } else {
-+            // V is F32
-+            ggml_vec_mad_f32(DV, VKQ32, (const float *) v_data, vs);
-+        }
++    // V += v*expf(s - M)
++    if (v_type == GGML_TYPE_F16) {
++        ggml_vec_mad_f16_f32(DV, VKQ32, (const ggml_fp16_t *) v_data, vs);
++    } else if (v_to_float) {
++        v_to_float(v_data, V32, DV);
++        ggml_vec_mad_f32(DV, VKQ32, V32, vs);
++    } else {
++        ggml_vec_mad_f32(DV, VKQ32, (const float *) v_data, vs);
 +    }
 +
 +    S = S*ms + vs; // scale and increment sum with partial sum
 +}
 +
-+// The per-query-head tail of the same kernel, also extracted verbatim: fp16 -> fp32 conversion of
-+// the accumulator, sink token rescale, normalization and the final write (to dst or to partials).
-+// Shared for the same reason as ggml_fa_f16_step().
-+//   v is F16     -> VKQ32 is the fp32 scratch to write, VKQ16 holds the accumulated rows
-+//   v is not F16 -> VKQ32 is the accumulator itself and VKQ16 is unused
-+static inline void ggml_fa_f16_finalize(
-+        ggml_tensor * dst, const int64_t DV, const ggml_type v_type,
-+        const ggml_tensor * sinks, const bool apply_sinks,
-+        const int64_t ir, const int iq1, const int iq2, const int iq3, const int h,
-+        float * partials, const int64_t partial_stride,
-+        float * VKQ32, const ggml_fp16_t * VKQ16, float & S, float & M) {
-+
-+    GGML_TENSOR_LOCALS(int64_t, ne, dst, ne)
-+    GGML_TENSOR_LOCALS(size_t,  nb, dst, nb)
-+
-+    if (v_type == GGML_TYPE_F16) {
-+        for (int64_t d = 0; d < DV; ++d) {
-+            VKQ32[d] = GGML_CPU_FP16_TO_FP32(VKQ16[d]);
-+        }
-+    }
-+
-+    // sinks - apply only on the first kv-chunk
-+    if (sinks && apply_sinks) {
-+        const float s = ((float *)((char *) sinks->data))[h];
-+
-+        float ms = 1.0f;
-+        float vs = 1.0f;
-+
-+        if (s > M) {
-+            ms = expf(M - s);
-+            M = s;
-+            ggml_vec_scale_f32(DV, VKQ32, ms);
-+        } else {
-+            vs = expf(s - M);
-+        }
-+
-+        S = S*ms + vs;
-+    }
-+
-+    if (partials) {
-+        // Write M, S, VKQ to partials for later reduction
-+        // partials layout: [M, S, VKQ[DV]] per query head
-+        float * partial = partials + ir * partial_stride;
-+        partial[0] = M;
-+        partial[1] = S;
-+        memcpy(partial + 2, VKQ32, DV * sizeof(float));
-+    } else {
-+        // V /= S
-+        const float S_inv = S == 0.0f ? 0.0f : 1.0f/S;
-+        ggml_vec_scale_f32(DV, VKQ32, S_inv);
-+
-+        // dst indices
-+        const int i1 = iq1;
-+        const int i2 = iq2;
-+        const int i3 = iq3;
-+
-+        // permute(0, 2, 1, 3)
-+        memcpy((char *) dst->data + (i3*ne2*ne1 + i2 + i1*ne1)*nb1, VKQ32, nb1);
-+    }
-+}
-+
- static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
-         const ggml_compute_params * params,
-         ggml_tensor * dst,
-@@ -8618,7 +8791,8 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
-         int64_t ic_start, int64_t ic_end,
-         float * partials, int64_t partial_stride) {
- 
--    const bool write_partials = (partials != nullptr);
-+    // note: `partials != nullptr` doubles as the "write partials instead of dst" flag, see
-+    //       ggml_fa_f16_finalize(). Extracted there so both kernels use one copy of the write logic.
-     const ggml_tensor * q     = dst->src[0];
-     const ggml_tensor * k     = dst->src[1];
-     const ggml_tensor * v     = dst->src[2];
-@@ -8741,110 +8915,212 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
-                 continue;
-             }
- 
--            float s; // KQ value
--
-             const char * k_data = (const char *) k->data + ( ic*nbk1 + ik2*nbk2 + ik3*nbk3);
--            kq_vec_dot(DK, &s, 0, k_data, 0, Q_q, 0, 1);
-+            const char * v_data = ((const char *) v->data + (ic*nbv1 + iv2*nbv2 + iv3*nbv3));
- 
--            s = s*scale; // scale KQ value
-+            ggml_fa_f16_step(DK, DV, scale, logit_softcap, kq_vec_dot, v_to_float, v->type,
-+                             k_data, v_data, Q_q, mv, V32, VKQ32, VKQ16, S, M);
-+        }
- 
--            if (logit_softcap != 0.0f) {
--                s = logit_softcap*tanhf(s);
--            }
-+        ggml_fa_f16_finalize(dst, DV, v->type, sinks, ic_start == 0,
-+                             ir, iq1, iq2, iq3, (int) h, partials, partial_stride, VKQ32, VKQ16, S, M);
-+    }
-+}
- 
--            s += mv; // apply mask
-+// [CPU-SPEC][Spec 02] Grouped decode kernel for GQA models.
-+//
-+//   ungrouped (existing) :  for each q head   { for each token { load K/V } }
-+//   grouped   (this one) :  for each kv group { for each token { load K/V once; reuse for every
-+//                                                                q head of the group } }
-+//
-+// Identical arithmetic per (q head, token) - see ggml_fa_f16_step() - so the output is unchanged,
-+// while KV traffic per token drops from (q heads per kv head) x down to 1x. That factor is exactly
-+// the 2x-4x bandwidth penalty measured in benchmark_results.md S12.
-+//
-+// Caller contract (all checked by the `use_gqa` predicate before dispatch):
-+//   neq1 == 1 && neq3 == 1          -> the row index ir IS the q head index
-+//   neq2 % nek2 == 0 && nev2 == nek2 -> uniform groups, k and v share the same head index for a group
-+//   rk2 in [2, FA_GQA_MAX_RK2]       -> there is reuse to win, and the live state stays small
-+//   DV <= FA_GQA_MAX_DV, row fits     -> scratch stays inside the fixed stack buffers below
-+//   [ir0, ir1) aligned to rk2        -> no group is split across two threads
 +static void ggml_compute_forward_flash_attn_ext_f16_gqa(
 +        const ggml_compute_params * params,
 +        ggml_tensor * dst,
 +        int64_t ir0, int64_t ir1,
 +        int64_t ic_start, int64_t ic_end,
 +        float * partials, int64_t partial_stride) {
- 
--            const float Mold = M;
++
++    const bool write_partials = (partials != nullptr);
++
 +    const ggml_tensor * q     = dst->src[0];
 +    const ggml_tensor * k     = dst->src[1];
 +    const ggml_tensor * v     = dst->src[2];
 +    const ggml_tensor * mask  = dst->src[3];
 +    const ggml_tensor * sinks = dst->src[4];
- 
--            float ms = 1.0f; // upon new higher max val, scale VKQ and KQ sum with this value
--            float vs = 1.0f; // post-softmax KQ value, expf(s - M)
++
 +    GGML_TENSOR_LOCALS(int64_t, neq, q,   ne)
 +    GGML_TENSOR_LOCALS(size_t,  nbq, q,   nb)
 +    GGML_TENSOR_LOCALS(int64_t, nek, k,   ne)
@@ -1078,83 +939,35 @@ index ba00a0a..47fc78a 100644
 +    GGML_TENSOR_LOCALS(size_t,  nbv, v,   nb)
 +    GGML_TENSOR_LOCALS(int64_t, ne,  dst, ne)
 +    GGML_TENSOR_LOCALS(size_t,  nb,  dst, nb)
- 
--            const char * v_data = ((const char *) v->data + (ic*nbv1 + iv2*nbv2 + iv3*nbv3));
++
 +    const int64_t DK = nek0;
 +    const int64_t DV = nev0;
 +    const int64_t N  = neq1;
- 
--            if (v->type == GGML_TYPE_F16) {
--                if (s > M) {
--                    // s is new maximum, ms < 1.0f, vs == expf(s - s) == 1.0f
--                    M = s;
--                    ms = expf(Mold - M);
++
 +    GGML_ASSERT(ne0 == DV);
 +    GGML_ASSERT(ne2 == N);
- 
--                    // V = V*expf(Mold - M)
--                    ggml_vec_scale_f16(DV, VKQ16, ms);
--                } else {
--                    // no new maximum, ms == 1.0f, vs != 1.0f
--                    vs = expf(s - M);
--                }
++
 +    GGML_ASSERT(nbq0 == ggml_type_size(q->type));
 +    GGML_ASSERT(nbk0 == ggml_type_size(k->type));
 +    GGML_ASSERT(nbv0 == ggml_type_size(v->type));
- 
--                // V += v*expf(s - M)
--                ggml_vec_mad_f16(DV, VKQ16, (const ggml_fp16_t *) v_data, vs);
--            } else {
--                if (s > M) {
--                    // s is new maximum, ms < 1.0f, vs == expf(s - s) == 1.0f
--                    M = s;
--                    ms = expf(Mold - M);
++
 +    GGML_ASSERT(neq0 == DK);
 +    GGML_ASSERT(nek0 == DK);
 +    GGML_ASSERT(nev0 == DV);
- 
--                    // V = V*expf(Mold - M)
--                    ggml_vec_scale_f32(DV, VKQ32, ms);
--                } else {
--                    // no new maximum, ms == 1.0f, vs != 1.0f
--                    vs = expf(s - M);
--                }
++
 +    // caller contract: pure single-row decode, uniform grouping, no partial group
 +    GGML_ASSERT(N == 1);
 +    GGML_ASSERT(neq3 == 1);
 +    GGML_ASSERT(ir0 % (neq2/nek2) == 0);
 +    GGML_ASSERT(ir1 % (neq2/nek2) == 0 || ir1 == neq2);
- 
--                // V += v*expf(s - M)
--                if (v_to_float) {
--                    v_to_float(v_data, V32, DV);
--                    ggml_vec_mad_f32(DV, VKQ32, V32, vs);
--                } else {
--                    // V is F32
--                    ggml_vec_mad_f32(DV, VKQ32, (const float *) v_data, vs);
--                }
--            }
++
 +    // broadcast factors
 +    const int64_t rk2 = neq2/nek2;
 +    const int64_t rv2 = neq2/nev2;   // == rk2 by contract
- 
--            S = S*ms + vs; // scale and increment sum with partial sum
--        }
-+    // iq3 is always 0 here (neq3 == 1), so the dim-3 indices are 0 for every head of the group
-+    const int ik3 = 0;
-+    const int iv3 = 0;
- 
--        if (v->type == GGML_TYPE_F16) {
--            for (int64_t d = 0; d < DV; ++d) {
--                VKQ32[d] = GGML_CPU_FP16_TO_FP32(VKQ16[d]);
--            }
--        }
++
 +    GGML_ASSERT(rk2 > 1);
 +    GGML_ASSERT(nek2 == nev2);
- 
--        // sinks - apply only on the first kv-chunk
--        if (sinks && ic_start == 0) {
--            const float s = ((float *)((char *) sinks->data))[h];
++
 +    float scale         = 1.0f;
 +    float max_bias      = 0.0f;
 +    float logit_softcap = 0.0f;
@@ -1166,9 +979,7 @@ index ba00a0a..47fc78a 100644
 +    if (logit_softcap != 0) {
 +        scale /= logit_softcap;
 +    }
- 
--            float ms = 1.0f;
--            float vs = 1.0f;
++
 +    const uint32_t n_head      = neq2;
 +    const uint32_t n_head_log2 = 1u << (uint32_t) floor(log2(n_head));
 +
@@ -1183,26 +994,14 @@ index ba00a0a..47fc78a 100644
 +    GGML_ASSERT((                            q_to_vec_dot) && "fattn: unsupported K-type");
 +    GGML_ASSERT((v->type == GGML_TYPE_F32 || v_to_float  ) && "fattn: unsupported V-type");
 +
-+    // this kernel keeps its accumulators in stack scratch instead of params->wdata, so that several
-+    // heads can be live at once without changing the worker buffer budget - hence no use of params
 +    GGML_UNUSED(params);
- 
--            if (s > M) {
--                ms = expf(M - s);
--                M = s;
--                ggml_vec_scale_f32(DV, VKQ32, ms);
-+    const bool v_f16 = (v->type == GGML_TYPE_F16);
 +
-+    // Stack scratch: one converted Q row + one VKQ accumulator per q head of the group, plus one
-+    // shared row. The shared row has two roles that never overlap in time - fp32 V buffer while V
-+    // is not f16, and the fp32 output row while it is - so one buffer serves both. All rows are
-+    // padded to 32B so that every per-head start stays SIMD aligned; no heap allocation per step.
 +    alignas(32) char buf_q  [FA_GQA_MAX_RK2*FA_GQA_MAX_QROW];
 +    alignas(32) char buf_vkq[FA_GQA_MAX_RK2*FA_GQA_MAX_DV*sizeof(float)];
 +    alignas(32) char buf_tmp[                FA_GQA_MAX_DV*sizeof(float)];
 +
 +    const size_t row_q   = ggml_fa_gqa_row_bytes(ggml_row_size(k_vec_dot_type, DK));
-+    const size_t row_vkq = ggml_fa_gqa_row_bytes(v_f16 ? DV*sizeof(ggml_fp16_t) : DV*sizeof(float));
++    const size_t row_vkq = ggml_fa_gqa_row_bytes(DV*sizeof(float));
 +
 +    GGML_ASSERT(rk2       <= FA_GQA_MAX_RK2);
 +    GGML_ASSERT(DV        <= FA_GQA_MAX_DV);
@@ -1214,132 +1013,111 @@ index ba00a0a..47fc78a 100644
 +    for (int64_t g = ir0; g < ir1; g += rk2) {
 +        const int64_t nh = std::min(rk2, ir1 - g);
 +
-+        ggml_fp16_t       * Q_q  [FA_GQA_MAX_RK2];
-+        const ggml_fp16_t * mp   [FA_GQA_MAX_RK2];
-+        float               S    [FA_GQA_MAX_RK2];
-+        float               M    [FA_GQA_MAX_RK2];
++        char *             Q_q  [FA_GQA_MAX_RK2];
++        const ggml_fp16_t * mp  [FA_GQA_MAX_RK2];
++        float               S   [FA_GQA_MAX_RK2];
++        float               M   [FA_GQA_MAX_RK2];
 +        float               slope[FA_GQA_MAX_RK2];
-+        float             * VKQ32[FA_GQA_MAX_RK2];
-+        ggml_fp16_t      * VKQ16 [FA_GQA_MAX_RK2];
++        float *             VKQ32[FA_GQA_MAX_RK2];
 +
-+        // k/v head index of this group - constant across the group by construction
 +        const int ik2 = (int) (g / rk2);
 +        const int iv2 = (int) (g / rv2);
 +
 +        for (int64_t j = 0; j < nh; ++j) {
-+            // ir == iq2 because neq1 == 1 && neq3 == 1
 +            const int64_t  ir  = g + j;
-+            const int      iq1 = 0;
 +            const int      iq2 = (int) ir;
-+            const int      iq3 = 0;
 +            const uint32_t hh  = (uint32_t) iq2;
 +
-+            Q_q  [j] = (ggml_fp16_t *) (buf_q   + j*row_q);
-+            VKQ32[j] = v_f16 ? nullptr : (float       *) (buf_vkq + j*row_vkq);
-+            VKQ16[j] = v_f16 ? (ggml_fp16_t *) (buf_vkq + j*row_vkq) : nullptr;
++            Q_q  [j] = buf_q + j*row_q;
++            VKQ32[j] = (float *) (buf_vkq + j*row_vkq);
++            memset(VKQ32[j], 0, DV*sizeof(float));
 +
-+            if (v_f16) {
-+                memset(VKQ16[j], 0, DV*sizeof(ggml_fp16_t));
-             } else {
--                vs = expf(s - M);
-+                memset(VKQ32[j], 0, DV*sizeof(float));
-             }
- 
--            S = S*ms + vs;
-+            mp   [j] = mask ? (ggml_fp16_t *)((char *) mask->data + iq1*mask->nb[1] + (iq2%mask->ne[2])*mask->nb[2] + (iq3%mask->ne[3])*mask->nb[3]) : NULL;
++            mp   [j] = mask ? (ggml_fp16_t *)((char *) mask->data + (iq2%mask->ne[2])*mask->nb[2]) : NULL;
 +            slope[j] = (max_bias > 0.0f) ? hh < n_head_log2 ? powf(m0, hh + 1) : powf(m1, 2*(hh - n_head_log2) + 1) : 1.0f;
 +
 +            S[j] = 0.0f;
 +            M[j] = -INFINITY;
 +
-+            // Converting Q is hoisted out of the token loop. Same call with the same arguments as
-+            // the ungrouped kernel issues for this head, so the converted row is identical.
-+            const float * pq = (const float *) ((char *) q->data + (iq1*nbq1 + iq2*nbq2 + iq3*nbq3));
++            const float * pq = (const float *) ((char *) q->data + iq2*nbq2);
 +            q_to_vec_dot(pq, Q_q[j], DK);
-         }
- 
--        if (write_partials) {
--            // Write M, S, VKQ to partials for later reduction
--            // partials layout: [M, S, VKQ[DV]] per query head
--            float * partial = partials + ir * partial_stride;
--            partial[0] = M;
--            partial[1] = S;
--            memcpy(partial + 2, VKQ32, DV * sizeof(float));
--        } else {
--            // V /= S
--            const float S_inv = S == 0.0f ? 0.0f : 1.0f/S;
--            ggml_vec_scale_f32(DV, VKQ32, S_inv);
-+        // online softmax / attention
-+        // loop over n_kv and n_head_kv
-+        // ref: https://arxiv.org/pdf/2112.05682.pdf
-+        //
-+        // K/V rows are loaded once per group here; in the ungrouped kernel every q head loads them
-+        // again. This single swap is the whole point of this function.
++        }
++
 +        for (int64_t ic = ic_start; ic < ic_end; ++ic) {
-+            const char * k_data = (const char *) k->data + (ic*nbk1 + ik2*nbk2 + ik3*nbk3);
-+            const char * v_data = (const char *) v->data + (ic*nbv1 + iv2*nbv2 + iv3*nbv3);
- 
--            // dst indices
--            const int i1 = iq1;
--            const int i2 = iq2;
--            const int i3 = iq3;
++            const char * k_data = (const char *) k->data + (ic*nbk1 + ik2*nbk2);
++            const char * v_data = (const char *) v->data + (ic*nbv1 + iv2*nbv2);
++
 +            for (int64_t j = 0; j < nh; ++j) {
 +                const float mv = mp[j] ? slope[j]*GGML_CPU_FP16_TO_FP32(mp[j][ic]) : 0.0f;
 +                if (mv == -INFINITY) {
 +                    continue;
 +                }
- 
--            // permute(0, 2, 1, 3)
--            memcpy((char *) dst->data + (i3*ne2*ne1 + i2 + i1*ne1)*nb1, VKQ32, nb1);
-+                ggml_fa_f16_step(DK, DV, scale, logit_softcap, kq_vec_dot, v_to_float, v->type,
-+                                 k_data, v_data, Q_q[j], mv, (float *) buf_tmp, VKQ32[j], VKQ16[j], S[j], M[j]);
++
++                ggml_fa_gqa_step(DK, DV, scale, logit_softcap, kq_vec_dot, v_to_float, v->type,
++                                 k_data, v_data, Q_q[j], mv, (float *) buf_tmp, VKQ32[j], S[j], M[j]);
 +            }
 +        }
 +
-+        // tail is per q head and goes through the same shared finalize() as the ungrouped kernel
 +        for (int64_t j = 0; j < nh; ++j) {
 +            const int64_t ir  = g + j;
 +            const int     iq2 = (int) ir;
 +
-+            ggml_fa_f16_finalize(dst, DV, v->type, sinks, ic_start == 0,
-+                                 ir, 0, iq2, 0, iq2, partials, partial_stride,
-+                                 v_f16 ? (float *) buf_tmp : VKQ32[j], VKQ16[j], S[j], M[j]);
-         }
-     }
- }
-@@ -9260,6 +9536,40 @@ static void ggml_compute_forward_flash_attn_ext_f16(
-     const bool kv_is_f32_or_f16 = (k->type == GGML_TYPE_F32 || k->type == GGML_TYPE_F16);
-     const bool use_split_kv_path = !use_ref && (neq1 == 1 && neq3 == 1) && kv_is_f32_or_f16 && (k->type == v->type) && q->type == GGML_TYPE_F32 && nek1 >= 512;
++            float * VKQ32j = VKQ32[j];
++
++            if (sinks && ic_start == 0) {
++                const float s = ((float *)((char *) sinks->data))[iq2];
++
++                float ms = 1.0f;
++                float vs = 1.0f;
++
++                if (s > M[j]) {
++                    ms = expf(M[j] - s);
++                    M[j] = s;
++                    ggml_vec_scale_f32(DV, VKQ32j, ms);
++                } else {
++                    vs = expf(s - M[j]);
++                }
++
++                S[j] = S[j]*ms + vs;
++            }
++
++            if (write_partials) {
++                float * partial = partials + ir * partial_stride;
++                partial[0] = M[j];
++                partial[1] = S[j];
++                memcpy(partial + 2, VKQ32j, DV * sizeof(float));
++            } else {
++                const float S_inv = S[j] == 0.0f ? 0.0f : 1.0f/S[j];
++                ggml_vec_scale_f32(DV, VKQ32j, S_inv);
++                memcpy((char *) dst->data + iq2*nb1, VKQ32j, nb1);
++            }
++        }
++    }
++}
++
+ static void ggml_compute_forward_flash_attn_ext_tiled(
+         const ggml_compute_params * params,
+         ggml_tensor * dst,
+@@ -9650,12 +9908,27 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+     const bool use_ref = params->use_ref;
  
-+    // [CPU-SPEC][Spec 02] Can this op be served by the grouped (KV-reusing) decode kernel?
-+    // Every condition below is a hard requirement of that kernel, not a tuning heuristic:
-+    //   neq1 == 1 && neq3 == 1  : it treats the row index directly as the q head index
-+    //   rk2 > 1                 : one q head per kv head means there is nothing to reuse
-+    //   neq2 % nek2 == 0        : groups must be uniform, scratch is fixed size
-+    //   nev2 == nek2            : k and v must agree on which head serves a given group
-+    //   within RK2/DV/row caps  : bounds the stack scratch (llama does not allocate here)
-+    //   nek1 >= 4096            : measured. The saving scales with the KV share of total traffic,
-+    //                             so below this point it does not pay for itself: on this box
-+    //                             (Qwen3-0.6B Q2_K, t=12) ctx<=2048 lands 1.4~2.6% SLOWER with the
-+    //                             grouped kernel, ctx=4096 is +1.2% and ctx=8192 is +14~21%.
-+    //                             This matters because the CPU fork disables FA above -fakv anyway
-+    //                             (see llama-cparams.h llama_fa_enabled), so short contexts are the
-+    //                             range FA is actually used in by default - do not regress it.
-+    //   !use_ref                : the reference implementation must stay bit-for-bit upstream
-+    //   !quantized V            : measured -10%. The grouped kernel only hoists the V *load*; the
-+    //                             dequantization still runs per q head, and sharing one V32 buffer
-+    //                             between the heads adds a serialization. Quantized V carries its
-+    //                             own, separate defect (benchmark_results.md S12.7: alpha 5.37), so
-+    //                             this path is excluded rather than half-fixed - see spec 02 S1.1.
-+    //   LLAMA_FA_GQA != 0       : rollback without recompiling
-+    // Deliberately independent of the k/v data type, so both the f16 path (A) and the quantized /
-+    // mixed path (B) get the fix. Everything not listed here is NOT a reason to hold back.
+     // with kv_rows the loops run over the mask columns, the split KV path does not support it
+-    const ggml_tensor * kv_rows = dst->src[5];
++    const ggml_tensor * kv_rows   = dst->src[5];
++    const ggml_tensor * bias      = dst->src[6];
++    const ggml_tensor * bias_idxs = dst->src[7];
+     const int64_t n_kv_cols = kv_rows ? kv_rows->ne[0] : nek1;
+ 
+     const bool kv_is_f32_or_f16 = (k->type == GGML_TYPE_F32 || k->type == GGML_TYPE_F16);
+     const bool use_split_kv_path = !use_ref && !kv_rows && (neq1 == 1 && neq3 == 1) && kv_is_f32_or_f16 && (k->type == v->type) && q->type == GGML_TYPE_F32 && nek1 >= 512;
+ 
++    // [CPU-SPEC][Spec 02] grouped kernel predicate (see the comment above the kernel)
 +    const int64_t rk2 = (nek2 > 0) ? neq2/nek2 : 0;
 +    const bool use_gqa = ggml_fa_gqa_enabled() &&
 +        !use_ref &&
++        !kv_rows && !bias && !bias_idxs &&
 +        N == 1 && neq3 == 1 &&
 +        rk2 > 1 && rk2 <= FA_GQA_MAX_RK2 &&
-+        nek1 >= FA_GQA_MIN_TOKENS &&
++        n_kv_cols >= FA_GQA_MIN_TOKENS &&
 +        nek2 > 0 && nev2 == nek2 && (neq2 % nek2) == 0 &&
 +        !ggml_is_quantized(v->type) &&
 +        DV <= FA_GQA_MAX_DV &&
@@ -1348,7 +1126,7 @@ index ba00a0a..47fc78a 100644
      if (use_split_kv_path) {
          const int64_t chunk_size = (nek1 + nth - 1) / nth;
  
-@@ -9274,10 +9584,19 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+@@ -9670,10 +9943,16 @@ static void ggml_compute_forward_flash_attn_ext_f16(
          float *       chunk_partials = partials_base + ith * partial_size;
  
          if (ic_start < nek1) {
@@ -1356,9 +1134,6 @@ index ba00a0a..47fc78a 100644
 -                ggml_compute_forward_flash_attn_ext_f16_one_chunk(
 -                    params, dst, q_head, q_head + 1, ic_start, ic_end,
 +            if (use_gqa) {
-+                // One call covers every q head of every kv head group: each K/V row of this token
-+                // range is loaded once per group instead of once per head. [0, neq2) spans whole
-+                // groups because use_gqa guarantees neq2 % nek2 == 0.
 +                ggml_compute_forward_flash_attn_ext_f16_gqa(
 +                    params, dst, 0, neq2, ic_start, ic_end,
                      chunk_partials, partial_stride);
@@ -1371,17 +1146,12 @@ index ba00a0a..47fc78a 100644
              }
          } else {
              for (int64_t q_head = 0; q_head < neq2; q_head++) {
-@@ -9297,13 +9616,36 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+@@ -9693,13 +9972,31 @@ static void ggml_compute_forward_flash_attn_ext_f16(
          // disable for NUMA
          const bool disable_chunking = ggml_is_numa();
  
-+        // [CPU-SPEC][Spec 02] The grouped kernel requires each thread to own whole kv head groups,
-+        // so when it is in play the row granularity is rounded up to a multiple of rk2, and the
-+        // "at least nth chunks" bail-out below is skipped: there are only nek2 groups to hand out,
-+        // so forcing >= nth chunks cannot create more work and would misalign the boundaries. The
-+        // trade-off is that at most nek2 threads are busy here instead of neq2. This path is
-+        // bandwidth bound (see S12), so cutting KV traffic by the GQA ratio is the larger effect,
-+        // but it is a guess until measured - spec S5 lists it as the one open risk of this change.
++        // [CPU-SPEC][Spec 02] the grouped kernel needs whole kv head groups per thread,
++        //   so round the row granularity up to a multiple of rk2 and skip the ">= nth chunks" bail-out
 +        const bool split_by_group = use_gqa && !disable_chunking;
 +
          // 4x chunks per thread
@@ -1412,28 +1182,25 @@ index ba00a0a..47fc78a 100644
          }
  
          if (ith == 0) {
-@@ -9312,8 +9654,6 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+@@ -9708,8 +10005,6 @@ static void ggml_compute_forward_flash_attn_ext_f16(
  
          ggml_barrier(params->threadpool);
  
 -        const int64_t dr = (nr + nchunk - 1) / nchunk;
 -
          static constexpr int64_t Q_TILE_SZ  = ggml_fa_tile_config::Q;
-         bool use_tiled = !use_ref &&
-                                (q->type == GGML_TYPE_F32 &&
-@@ -9336,6 +9676,11 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+         const bool k_can_to_float = (k->type == GGML_TYPE_F32 || k->type == GGML_TYPE_F16 ||
+                                      ggml_get_type_traits(k->type)->to_float != nullptr);
+@@ -9736,6 +10031,8 @@ static void ggml_compute_forward_flash_attn_ext_f16(
  
              if (use_tiled) {
                  ggml_compute_forward_flash_attn_ext_tiled(params, dst, ir0, ir1);
 +            } else if (split_by_group) {
-+                // the whole token range for this thread: each group's K/V is read once and reused
-+                // across the group's rk2 query heads. ir0/ir1 are group aligned by construction, so
-+                // the kernel's contract holds.
-+                ggml_compute_forward_flash_attn_ext_f16_gqa(params, dst, ir0, ir1, 0, nek1, nullptr, 0);
++                ggml_compute_forward_flash_attn_ext_f16_gqa(params, dst, ir0, ir1, 0, n_kv_cols, nullptr, 0);
              } else {
-                 ggml_compute_forward_flash_attn_ext_f16_one_chunk(params, dst, ir0, ir1, 0, nek1, nullptr, 0);
+                 ggml_compute_forward_flash_attn_ext_f16_one_chunk(params, dst, ir0, ir1, 0, n_kv_cols, nullptr, 0);
              }
-@@ -9362,6 +9707,222 @@ void ggml_compute_forward_flash_attn_ext(
+@@ -9764,6 +10061,223 @@ void ggml_compute_forward_flash_attn_ext(
      }
  }
  
@@ -1640,9 +1407,10 @@ index ba00a0a..47fc78a 100644
 +}
 +
 +void ggml_compute_forward_mul_mat_tq(const ggml_compute_params * params, ggml_tensor * dst) {
-+    switch (dst->op_params[3]) {
-+        case GGML_PREC_DEFAULT:
++    switch (ggml_prec_get_acc(dst)) {
++        case GGML_PREC_UNDEFINED:
 +        case GGML_PREC_F32:
++        case GGML_PREC_BF16:
 +            {
 +                ggml_compute_forward_mul_mat_tq_f32(params, dst);
 +            } break;
@@ -1657,7 +1425,7 @@ index ba00a0a..47fc78a 100644
  
  static void ggml_compute_forward_flash_attn_back_f32(
 diff --git a/ggml/src/ggml-cpu/ops.h b/ggml/src/ggml-cpu/ops.h
-index 2728b08..c3b5d7e 100644
+index 22017df..59609cf 100644
 --- a/ggml/src/ggml-cpu/ops.h
 +++ b/ggml/src/ggml-cpu/ops.h
 @@ -97,6 +97,8 @@ void ggml_compute_forward_win_part(const struct ggml_compute_params * params, st
@@ -1670,7 +1438,7 @@ index 2728b08..c3b5d7e 100644
  void ggml_compute_forward_add_rel_pos(const struct ggml_compute_params * params, struct ggml_tensor * dst);
  void ggml_compute_forward_rwkv_wkv6(const struct ggml_compute_params * params, struct ggml_tensor * dst);
 diff --git a/ggml/src/ggml-cpu/repack.cpp b/ggml/src/ggml-cpu/repack.cpp
-index d56db98..c0b11d1 100644
+index 6624398..87385d5 100644
 --- a/ggml/src/ggml-cpu/repack.cpp
 +++ b/ggml/src/ggml-cpu/repack.cpp
 @@ -15,9 +15,26 @@
@@ -1700,7 +1468,7 @@ index d56db98..c0b11d1 100644
  #if defined(__GNUC__)
  #pragma GCC diagnostic ignored "-Woverlength-strings"
  #endif
-@@ -4574,6 +4591,9 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4573,6 +4590,9 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
  
                      size += sizeof_mmid_row_mapping*ne02*(ne12 + 1);
  
@@ -1710,7 +1478,7 @@ index d56db98..c0b11d1 100644
                      return true;
                  }
              default:
-@@ -4807,6 +4827,10 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4806,6 +4826,10 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
          GGML_ASSERT(ne13 == 1);
          GGML_ASSERT(ne3  == 1);
  
@@ -1721,7 +1489,7 @@ index d56db98..c0b11d1 100644
          GGML_ASSERT(src1->type == GGML_TYPE_F32);
  
          // row groups
-@@ -4824,7 +4848,8 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4823,7 +4847,8 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
  
          GGML_ASSERT(params->wsize >=
                  (GGML_PAD(nbw3, sizeof(int64_t)) +
@@ -1731,7 +1499,7 @@ index d56db98..c0b11d1 100644
                  );
  
          auto * wdata          = (char *)params->wdata;
-@@ -4834,6 +4859,39 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4833,6 +4858,39 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
          auto * matrix_row_counts = (int64_t *) (wdata_src1_end);                                        // [n_as]
          struct mmid_row_mapping * matrix_rows = (struct mmid_row_mapping *) (matrix_row_counts + n_as); // [n_as][ne12]
  
@@ -1771,7 +1539,7 @@ index d56db98..c0b11d1 100644
          // src1: float32 => param type
          for (int64_t i12 = 0; i12 < ne12; ++i12) {
              for (int64_t i11 = ith; i11 < ne11; i11 += nth) {
-@@ -4861,11 +4919,28 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4865,11 +4923,28 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                      matrix_row_counts[i02] += 1;
                  }
              }
@@ -1801,7 +1569,7 @@ index d56db98..c0b11d1 100644
          for (int cur_a = 0; cur_a < n_as; ++cur_a) {
              const int64_t cne1 = matrix_row_counts[cur_a];
  
-@@ -4875,9 +4950,6 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4879,9 +4954,6 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
  
              const auto * src0_cur = (const char *) src0->data + cur_a*nb02;
  
@@ -1811,7 +1579,7 @@ index d56db98..c0b11d1 100644
              int64_t src0_cur_start = (ith * ne01) / nth;
              int64_t src0_cur_end   = ((ith + 1) * ne01) / nth;
  
-@@ -4892,7 +4964,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4896,7 +4968,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                  return;
              }
  
@@ -1820,7 +1588,7 @@ index d56db98..c0b11d1 100644
                  struct mmid_row_mapping row_mapping = MMID_MATRIX_ROW(cur_a, ir1);
  
                  const int id = row_mapping.i1;  // selected expert index
-@@ -4910,6 +4982,51 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4914,6 +4986,51 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                      src0_cur + src0_cur_start * nb01, src1_col, 1, src0_cur_end - src0_cur_start);
              }
          }
@@ -1873,13 +1641,13 @@ index d56db98..c0b11d1 100644
      }
  
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index cdc10a7..c47224a 100644
+index 9ff564a..d2006e1 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -1099,9 +1099,11 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
-     "OPT_STEP_SGD",
+@@ -1128,9 +1128,11 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
+     "SLEEP",
  
-     "GLU",
+     "SIGMOID_BACK",
 +
 +    "MUL_MAT_TQ",
  };
@@ -1889,10 +1657,10 @@ index cdc10a7..c47224a 100644
  
  static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
      "none",
-@@ -1214,9 +1216,11 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
-     "sgd(x)",
+@@ -1245,9 +1247,11 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
+     "sleep(x)",
  
-     "glu(x)",
+     "sigmoid_back(x)",
 +
 +    "x*q^t",
  };
@@ -1902,7 +1670,7 @@ index cdc10a7..c47224a 100644
  
  static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
  
-@@ -3415,6 +3419,43 @@ struct ggml_tensor * ggml_mul_mat_id(
+@@ -3576,6 +3580,43 @@ struct ggml_tensor * ggml_mul_mat_id_ext(
      return result;
  }
  
@@ -1947,12 +1715,12 @@ index cdc10a7..c47224a 100644
  
  static inline bool ggml_can_out_prod(const struct ggml_tensor * t0, const struct ggml_tensor * t1) {
 diff --git a/include/llama.h b/include/llama.h
-index 1805ed0..05d560c 100644
+index 8b2afec..173a6b9 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -395,6 +395,16 @@ extern "C" {
-         enum ggml_type type_k; // data type for K cache [EXPERIMENTAL]
-         enum ggml_type type_v; // data type for V cache [EXPERIMENTAL]
+@@ -408,6 +408,16 @@ extern "C" {
+         enum ggml_type type_v;   // data type for V cache [EXPERIMENTAL]
+         enum ggml_type type_act; // data type for activations: GGML_TYPE_F32, or GGML_TYPE_BF16 where the model and the devices support it (else F32) [EXPERIMENTAL]
  
 +        // [CPU-SPEC][EXPERIMENTAL] adaptive flash attention (used only with flash_attn_type == AUTO)
 +        //   on CPU, the flash attention kernel degrades much faster with context length than the
@@ -1964,14 +1732,14 @@ index 1805ed0..05d560c 100644
 +        int32_t fa_kv_threshold; // 0 = disabled (i.e. always use flash attention)
 +        int32_t fa_max_tokens;   // 0 = disabled
 +
-         // Abort callback
-         // if it returns true, execution of llama_decode() will be aborted
-         // currently works only with CPU execution
+         size_t moe_cache_size;      // device cache in bytes for the experts kept in host memory, split among the devices like the layers, 0 = disabled [EXPERIMENTAL]
+         float  moe_cache_cpu_share; // share of the MoE cache misses computed on the CPU instead of uploaded, 0 = all uploaded [EXPERIMENTAL]
+         size_t moe_cache_host_size; // host RAM tier in bytes between the device cache and the model files, 0 = disabled [EXPERIMENTAL]
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 8675f60..59d3da1 100644
+index 0cab799..e6c8dfe 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -230,6 +230,26 @@ llama_context::llama_context(
+@@ -346,6 +346,26 @@ llama_context::llama_context(
      cparams.flash_attn = params.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED;
      cparams.auto_fa    = params.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_AUTO;
  
@@ -1995,10 +1763,10 @@ index 8675f60..59d3da1 100644
 +        }
 +    }
 +
-     cparams.fused_gdn_ar = true;
-     cparams.fused_gdn_ch = true;
-     cparams.auto_fgdn    = false;
-@@ -304,6 +324,21 @@ llama_context::llama_context(
+     // the KV cache is shared with ctx_other, so follow its flash attention setting instead of resolving it here:
+     // the probe disables it when the layers and the shared KV are on different devices, which breaks a quantized V cache
+     if (model.arch == LLM_ARCH_GEMMA4_ASSISTANT) {
+@@ -486,6 +506,21 @@ llama_context::llama_context(
          }
      }
  
@@ -2020,7 +1788,7 @@ index 8675f60..59d3da1 100644
      LLAMA_LOG_INFO("%s: n_seq_max             = %u\n",   __func__, cparams.n_seq_max);
      LLAMA_LOG_INFO("%s: n_ctx                 = %u\n",   __func__, cparams.n_ctx);
      LLAMA_LOG_INFO("%s: n_ctx_seq             = %u\n",   __func__, cparams.n_ctx_seq);
-@@ -461,10 +496,11 @@ llama_context::llama_context(
+@@ -683,10 +718,11 @@ llama_context::llama_context(
  
          sched_reserve();
  
@@ -2036,17 +1804,17 @@ index 8675f60..59d3da1 100644
          }
      }
  
-@@ -3721,6 +3757,8 @@ llama_context_params llama_context_default_params() {
-         /*.cb_eval_user_data           =*/ nullptr,
+@@ -5121,6 +5157,8 @@ llama_context_params llama_context_default_params() {
          /*.type_k                      =*/ GGML_TYPE_F16,
          /*.type_v                      =*/ GGML_TYPE_F16,
+         /*.type_act                    =*/ GGML_TYPE_F32,
 +        /*.fa_kv_threshold             =*/ 2048,
 +        /*.fa_max_tokens               =*/ 1,
-         /*.abort_callback              =*/ nullptr,
-         /*.abort_callback_data         =*/ nullptr,
-         /*.embeddings                  =*/ false,
-@@ -3779,7 +3817,14 @@ llama_context * llama_init_from_model(
-         return nullptr;
+         /*.moe_cache_size              =*/ 0,
+         /*.moe_cache_cpu_share         =*/ 0.0f,
+         /*.moe_cache_host_size         =*/ 0,
+@@ -5223,7 +5261,14 @@ llama_context * llama_init_from_model(
+         }
      }
  
 -    if (ggml_is_quantized(params.type_v) && params.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_ENABLED) {
@@ -2062,7 +1830,7 @@ index 8675f60..59d3da1 100644
              LLAMA_LOG_INFO("%s: enabling flash_attn since it is required for quantized V cache\n", __func__);
              params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
 diff --git a/src/llama-cparams.h b/src/llama-cparams.h
-index b592de1..ea4524a 100644
+index 21f6a4f..8d6e94d 100644
 --- a/src/llama-cparams.h
 +++ b/src/llama-cparams.h
 @@ -2,6 +2,8 @@
@@ -2072,9 +1840,9 @@ index b592de1..ea4524a 100644
 +#include <cstdlib>
 +#include <cstring>
  #include <cstdint>
+ #include <string>
  #include <vector>
- 
-@@ -39,6 +41,14 @@ struct llama_cparams {
+@@ -42,6 +44,14 @@ struct llama_cparams {
      bool offload_kqv;
      bool flash_attn;
      bool auto_fa;
@@ -2086,12 +1854,12 @@ index b592de1..ea4524a 100644
 +    bool     fa_adaptive      = false;
 +    int32_t  fa_kv_threshold  = 1024; // use FA while n_kv <= this, else legacy
 +    int32_t  fa_max_tokens    = 1;    // only switch away from FA when n_tokens <= this (prefill stays on FA)
-     bool fused_gdn_ar;       // use fused gated delta net (autoregressive)
-     bool fused_gdn_ch;       // use fused gated delta net (chunked)
-     bool auto_fgdn;
-@@ -65,3 +75,73 @@ struct llama_cparams {
- 
-     llama_context * ctx_other;
+     bool fused_dsv4_hc_pre;
+     bool fused_dsv4_hc_comb;
+     bool fused_dsv4_hc_post;
+@@ -87,3 +97,73 @@ struct llama_cparams {
+     // context whose h_nextn device buffer holds the state rows of a batch, see llama_set_ctx_state_src()
+     llama_context * ctx_state_src;
  };
 +
 +// [CPU-SPEC] single source of truth for "should this graph use flash attention?".
@@ -2164,20 +1932,20 @@ index b592de1..ea4524a 100644
 +    return enabled;
 +}
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 0b3bab6..a4f503e 100644
+index eaaa29f..b8eae0b 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -36,7 +36,8 @@ static ggml_tensor * build_attn_inp_kq_mask(
+@@ -41,7 +41,8 @@ static ggml_tensor * build_attn_inp_kq_mask(
      const auto n_stream = cparams.kv_unified ? 1 : ubatch.n_seqs_unq;
  
-     // flash attention requires an f16 mask
--    const auto type = cparams.flash_attn ? GGML_TYPE_F16 : GGML_TYPE_F32;
+     // flash attention and the lightning indexer require an f16 mask
+-    const auto type = (cparams.flash_attn || force_f16) ? GGML_TYPE_F16 : GGML_TYPE_F32;
 +    // [CPU-SPEC] the choice is per-step when adaptive FA is on
-+    const auto type = llama_fa_enabled(cparams, n_kv, n_tokens) ? GGML_TYPE_F16 : GGML_TYPE_F32;
++    const auto type = (llama_fa_enabled(cparams, n_kv, n_tokens) || force_f16) ? GGML_TYPE_F16 : GGML_TYPE_F32;
  
      ggml_tensor * res = ggml_new_tensor_4d(ctx, type, n_kv, n_tokens/n_stream, 1, n_stream);
      ggml_set_input(res);
-@@ -61,6 +62,10 @@ static bool can_reuse_kq_mask(
+@@ -66,6 +67,10 @@ static bool can_reuse_kq_mask(
      res &= (kq_mask->ne[2] == 1);
      res &= (kq_mask->ne[3] == n_stream);
  
@@ -2188,7 +1956,7 @@ index 0b3bab6..a4f503e 100644
      return res;
  }
  
-@@ -813,7 +818,7 @@ static ggml_tensor * dsv4_build_raw_kq_mask(
+@@ -1062,7 +1067,7 @@ static ggml_tensor * dsv4_build_raw_kq_mask(
      GGML_ASSERT(n_stream > 0);
      GGML_ASSERT(n_tokens%n_stream == 0);
  
@@ -2197,29 +1965,29 @@ index 0b3bab6..a4f503e 100644
  
      ggml_tensor * res = ggml_new_tensor_4d(ctx, type, n_kv, n_tokens/n_stream, 1, n_stream);
      ggml_set_input(res);
-@@ -974,7 +979,7 @@ static void dsv4_build_comp_inputs(
+@@ -1223,7 +1228,7 @@ static void dsv4_build_comp_inputs(
          GGML_ASSERT(n_stream > 0);
          GGML_ASSERT(n_tokens%n_stream == 0);
  
--        inp.kq_mask = ggml_new_tensor_4d(ctx, (strcmp(name, "lid") != 0 && cparams.flash_attn) || (strcmp(name, "lid") == 0 && cparams.fused_lid) ? GGML_TYPE_F16 : GGML_TYPE_F32, plan.n_kv, n_tokens/n_stream, 1, n_stream);
-+        inp.kq_mask = ggml_new_tensor_4d(ctx, (strcmp(name, "lid") != 0 && llama_fa_enabled(cparams, plan.n_kv, n_tokens)) || (strcmp(name, "lid") == 0 && cparams.fused_lid) ? GGML_TYPE_F16 : GGML_TYPE_F32, plan.n_kv, n_tokens/n_stream, 1, n_stream);
+-        inp.kq_mask = ggml_new_tensor_4d(ctx, (strcmp(name, "lid") == 0 || cparams.flash_attn) ? GGML_TYPE_F16 : GGML_TYPE_F32, plan.n_kv, n_tokens/n_stream, 1, n_stream);
++        inp.kq_mask = ggml_new_tensor_4d(ctx, (strcmp(name, "lid") == 0 || llama_fa_enabled(cparams, plan.n_kv, n_tokens)) ? GGML_TYPE_F16 : GGML_TYPE_F32, plan.n_kv, n_tokens/n_stream, 1, n_stream);
          ggml_set_input(inp.kq_mask);
          ggml_set_name(inp.kq_mask, (std::string("dsv4_") + name + "_kq_mask").c_str());
      }
-@@ -2632,7 +2637,11 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -3466,7 +3471,11 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+     // q_absorbed where nb[3] != ne[2]*nb[2], so using nb[3] read another head's queries for streams s >= 1.
+     q = ggml_view_4d(ctx0, q, q->ne[0], q->ne[1], q->ne[2]/n_stream, n_stream, q->nb[1], q->nb[2], q->nb[2]*(q->ne[2]/n_stream), 0);
  
-     ggml_tensor * cur;
- 
--    const bool use_flash_attn = cparams.flash_attn && kq_b == nullptr;
+-    const bool use_flash_attn = cparams.flash_attn && (!bias || bias_idxs);
 +    // [CPU-SPEC] adaptive flash attention: on CPU the FA kernel degrades much faster
 +    //   with context length than the legacy path does, so pick per-step. see specs/fa-auto-adaptive.md
 +    const int64_t n_kv_cur = kq_mask ? kq_mask->ne[0] : n_kv_max;
 +
-+    const bool use_flash_attn = llama_fa_enabled(cparams, n_kv_cur, n_tokens) && kq_b == nullptr;
-     if (use_flash_attn) {
-         GGML_ASSERT(kq_b == nullptr && "Flash attention does not support KQ bias yet");
++    const bool use_flash_attn = llama_fa_enabled(cparams, n_kv_cur, n_tokens) && (!bias || bias_idxs);
+     GGML_ASSERT(use_flash_attn || kv_rows == nullptr);
  
-@@ -2715,13 +2724,32 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+     if (use_flash_attn && !v_trans) {
+@@ -3596,13 +3605,33 @@ ggml_tensor * llm_graph_context::build_attn_mha(
          ggml_soft_max_add_sinks(kq, sinks);
          cb(kq, "kq_soft_max", il);
  
@@ -2233,12 +2001,13 @@ index 0b3bab6..a4f503e 100644
 +            //   Materializing the transpose below is the "note: avoid this branch" path - at
 +            //   ctx 8192 it moves ~940 MiB per token (benchmark_results.md §12). So when the
 +            //   data can be consumed as-is we transpose the loop instead of the tensor.
-+            //   kq, kq_b, sinks and soft-capping all act before soft_max_ext above, so the op
++            //   kq, bias, sinks and soft-capping all act before soft_max_ext above, so the op
 +            //   sees a plain post-softmax kq and needs no guards for any of them.
 +            const bool use_tq = llama_qv_op_enabled() &&
 +                                v->type != GGML_TYPE_F32 &&
 +                                k->ne[3] == 1 &&
-+                                !v_mla;
++                                !v_mla &&
++                                !v_scale;
 +
 +            if (use_tq) {
 +                kqv = ggml_mul_mat_tq(ctx0, kq, v);
@@ -2247,17 +2016,17 @@ index 0b3bab6..a4f503e 100644
 +                // note: avoid this branch - kept for f32 V, multi-stream and MLA configs
 +                v = ggml_cont(ctx0, ggml_transpose(ctx0, v));
 +                cb(v, "v_cont", il);
-+                kqv = ggml_mul_mat(ctx0, v, kq);
++                kqv = ggml_mul_mat_ext(ctx0, v, kq, v_scale, nullptr);
 +            }
 +        } else {
-+            kqv = ggml_mul_mat(ctx0, v, kq);
++            kqv = ggml_mul_mat_ext(ctx0, v, kq, v_scale, nullptr);
          }
 -
--        ggml_tensor * kqv = ggml_mul_mat(ctx0, v, kq);
+-        ggml_tensor * kqv = ggml_mul_mat_ext(ctx0, v, kq, v_scale, nullptr);
          cb(kqv, "kqv", il);
  
          // for MLA with the absorption optimization, we need to "decompress" from MQA back to MHA
-@@ -2750,7 +2778,8 @@ llm_graph_input_attn_no_cache * llm_graph_context::build_attn_inp_no_cache() con
+@@ -3633,7 +3662,8 @@ llm_graph_input_attn_no_cache * llm_graph_context::build_attn_inp_no_cache() con
      auto inp = std::make_unique<llm_graph_input_attn_no_cache>(hparams, cparams);
  
      // flash attention requires an f16 mask
@@ -2265,9 +2034,9 @@ index 0b3bab6..a4f503e 100644
 +    // [CPU-SPEC] keep the mask type in sync with the attention path chosen in build_attn_mha()
 +    const auto type_mask = llama_fa_enabled(cparams, n_tokens, n_tokens) ? GGML_TYPE_F16 : GGML_TYPE_F32;
  
-     // note: there is no KV cache, so the number of KV values is equal to the number of tokens in the batch
-     inp->self_kq_mask = ggml_new_tensor_4d(ctx0, type_mask, n_tokens, n_tokens, 1, 1);
-@@ -3255,7 +3284,8 @@ llm_graph_input_attn_cross * llm_graph_context::build_attn_inp_cross() const {
+     // note: there is no KV cache, so the KV values are the tokens of the batch, padded like the KV cache (see llama_kv_cache::get_n_kv)
+     const int64_t n_kv = GGML_PAD(n_tokens, 256);
+@@ -4289,7 +4319,8 @@ llm_graph_input_attn_cross * llm_graph_context::build_attn_inp_cross() const {
      const int32_t n_enc = !cross->v_embd.empty() ? cross->n_enc : hparams.n_ctx_train;
  
      // flash attention requires an f16 mask
@@ -2275,22 +2044,22 @@ index 0b3bab6..a4f503e 100644
 +    // [CPU-SPEC] keep the mask type in sync with the attention path chosen in build_attn_mha()
 +    const auto type_mask = llama_fa_enabled(cparams, n_enc, n_tokens) ? GGML_TYPE_F16 : GGML_TYPE_F32;
  
-     inp->cross_kq_mask = ggml_new_tensor_4d(ctx0, type_mask, n_enc, n_tokens, 1, 1);
-     ggml_set_input(inp->cross_kq_mask);
+     inp->cross_attn_mask.raw = ggml_new_tensor_4d(ctx0, type_mask, n_enc, n_tokens, 1, 1);
+     ggml_set_input(inp->cross_attn_mask.raw);
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index ab5e744..6a5c0a8 100644
+index de84239..6ea29fc 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -2341,6 +2341,19 @@ ggml_tensor * llama_model::get_rope_factors(const llama_cparams & cparams, int i
- llama_memory_i * llama_model::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
-     llama_memory_i * res;
+@@ -3110,6 +3110,19 @@ ggml_tensor * llama_model::get_rope_factors(const llama_cparams & cparams, int i
+ }
  
+ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
 +    // [CPU-SPEC] Spec 03: v_trans decides the *storage layout* of the V cache.
 +    //   Upstream: legacy attention -> transposed (token innermost), FA -> not.
 +    //   A block-quantized V can only be consumed in one of two ways: either by the flash-attn
 +    //   kernel, or by ggml_mul_mat_tq, which transposes the *loop* instead of the data
-+    //   (llama-graph.cpp:2729). Both want the non-transposed layout, so whenever Spec 03 is
-+    //   enabled and V is quantized we store it non-transposed even on the legacy path.
++    //   (llama-graph.cpp build_attn_mha). Both want the non-transposed layout, so whenever Spec 03
++    //   is enabled and V is quantized we store it non-transposed even on the legacy path.
 +    //   NOTE: must be evaluated after every flash_attn decision is final, including the
 +    //   adaptive flip in llama-context.cpp - which is why it lives here, at the single point
 +    //   where all KV caches in this function are constructed.
@@ -2298,176 +2067,134 @@ index ab5e744..6a5c0a8 100644
 +        (llama_qv_legacy_layout() ||
 +         !(llama_qv_op_enabled() && (ggml_is_quantized(params.type_v) || llama_qv_force_layout())));
 +
-     switch (arch) {
-         // Models that need specific instantiation should be handled in the
-         // switch statement
-@@ -2371,7 +2384,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
-                         *this,
-                         params.type_k,
-                         params.type_v,
--                        !cparams.flash_attn,
-+                        attn_v_trans,
-                         cparams.offload_kqv,
-                         cparams.kv_unified,
-                         cparams.n_ctx_seq,
-@@ -2398,7 +2411,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
-                             hparams,
-                             params.type_k,
-                             params.type_v,
--                            !cparams.flash_attn,
-+                            attn_v_trans,
-                             cparams.offload_kqv,
-                             cparams.kv_unified,
-                             cparams.n_ctx_seq,
-@@ -2423,7 +2436,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
-                             *this,
-                             params.type_k,
-                             params.type_v,
--                            !cparams.flash_attn,
-+                            attn_v_trans,
-                             cparams.offload_kqv,
-                             cparams.kv_unified,
-                             cparams.n_ctx_seq,
-@@ -2445,7 +2458,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
-                             hparams,
-                             params.type_k,
-                             params.type_v,
--                            !cparams.flash_attn,
-+                            attn_v_trans,
-                             cparams.offload_kqv,
-                             cparams.kv_unified,
-                             cparams.n_ctx_seq,
-@@ -2465,7 +2478,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
-                             *this,
-                             params.type_k,
-                             params.type_v,
--                            !cparams.flash_attn,
-+                            attn_v_trans,
-                             cparams.offload_kqv,
-                             cparams.kv_unified,
-                             cparams.n_ctx_seq,
-@@ -2492,7 +2505,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
-                             hparams,
-                             params.type_k,
-                             params.type_v,
--                            !cparams.flash_attn,
-+                            attn_v_trans,
-                             cparams.offload_kqv,
-                             cparams.kv_unified,
-                             cparams.n_ctx_seq,
-@@ -2516,7 +2529,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
-                             *this,
-                             params.type_k,
-                             params.type_v,
--                            !cparams.flash_attn,
-+                            attn_v_trans,
-                             cparams.offload_kqv,
-                             params.swa_full,
-                             cparams.kv_unified,
-@@ -2542,7 +2555,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
-                             *this,
-                             params.type_k,
-                             params.type_v,
--                            !cparams.flash_attn,
-+                            attn_v_trans,
-                             cparams.offload_kqv,
-                             params.swa_full,
-                             cparams.kv_unified,
-@@ -2559,7 +2572,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
-                             *this,
-                             params.type_k,
-                             params.type_v,
--                            !cparams.flash_attn,
-+                            attn_v_trans,
-                             cparams.offload_kqv,
-                             params.swa_full,
-                             cparams.kv_unified,
-@@ -2582,7 +2595,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
-                             *this,
-                             params.type_k,
-                             params.type_v,
--                            !cparams.flash_attn,
-+                            attn_v_trans,
-                             cparams.offload_kqv,
-                             params.swa_full,
-                             cparams.kv_unified,
-@@ -2662,7 +2675,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
-                             /* model             */ *this,
-                             /* attn_type_k       */ params.type_k,
-                             /* attn_type_v       */ params.type_v,
--                            /* attn_v_trans      */ !cparams.flash_attn,
-+                            /* attn_v_trans      */ attn_v_trans,
-                             /* attn_swa_full     */ params.swa_full,
-                             /* attn_kv_size      */ cparams.n_ctx_seq,
-                             /* attn_n_ubatch     */ cparams.n_ubatch,
-@@ -2682,7 +2695,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
-                             /* model             */ *this,
-                             /* attn_type_k       */ params.type_k,
-                             /* attn_type_v       */ params.type_v,
--                            /* attn_v_trans      */ !cparams.flash_attn,
-+                            /* attn_v_trans      */ attn_v_trans,
-                             /* attn_kv_size      */ cparams.n_ctx_seq,
-                             /* attn_n_pad        */ 1,
-                             /* attn_n_swa        */ hparams.n_swa,
-@@ -2702,7 +2715,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
-                             /* model             */ *this,
-                             /* attn_type_k       */ params.type_k,
-                             /* attn_type_v       */ params.type_v,
--                            /* attn_v_trans      */ !cparams.flash_attn,
-+                            /* attn_v_trans      */ attn_v_trans,
-                             /* attn_kv_size      */ cparams.n_ctx_seq,
-                             /* attn_n_pad        */ 1,
-                             /* attn_n_swa        */ hparams.n_swa,
-@@ -2768,7 +2781,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
-                                     *this,
-                                     params.type_k,
-                                     params.type_v,
--                                    !cparams.flash_attn,
-+                                    attn_v_trans,
-                                     cparams.offload_kqv,
-                                     params.swa_full,
-                                     cparams.kv_unified,
-@@ -2785,7 +2798,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
-                                     *this,
-                                     params.type_k,
-                                     params.type_v,
--                                    !cparams.flash_attn,
-+                                    attn_v_trans,
-                                     cparams.offload_kqv,
-                                     params.swa_full,
-                                     cparams.kv_unified,
-@@ -2806,7 +2819,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
-                                 hparams,
-                                 params.type_k,
-                                 params.type_v,
--                                !cparams.flash_attn,
-+                                attn_v_trans,
-                                 cparams.offload_kqv,
-                                 cparams.kv_unified,
-                                 cparams.n_ctx_seq,
-diff --git a/tools/mtmd/clip.cpp b/tools/mtmd/clip.cpp
-index 62d146e..8fd8e46 100644
---- a/tools/mtmd/clip.cpp
-+++ b/tools/mtmd/clip.cpp
-@@ -1125,7 +1125,15 @@ static std::unique_ptr<clip_graph> clip_get_graph_builder(clip_ctx * ctx, const
-                 const auto  gen_process = params ? params->gen_process : CLIP_GEN_PROCESS_GEN_CODE;
+     if (llm_arch_is_recurrent(arch)) {
+         return new llama_memory_recurrent(
+                 *this,
+@@ -3137,7 +3150,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+             /* no_alloc          */ params.no_alloc,
+             /* attn_type_k       */ params.type_k,
+             /* attn_type_v       */ params.type_v,
+-            /* attn_v_trans      */ !cparams.flash_attn,
++            /* attn_v_trans      */ attn_v_trans,
+             /* attn_swa_full     */ params.swa_full,
+             /* attn_kv_size      */ cparams.n_ctx_seq,
+             /* attn_n_ubatch     */ cparams.n_ubatch,
+@@ -3166,7 +3179,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+             /* no_alloc          */ params.no_alloc,
+             /* attn_type_k       */ params.type_k,
+             /* attn_type_v       */ params.type_v,
+-            /* attn_v_trans      */ !cparams.flash_attn,
++            /* attn_v_trans      */ attn_v_trans,
+             /* attn_kv_size      */ cparams.n_ctx_seq,
+             /* attn_n_swa        */ hparams.n_swa,
+             /* attn_swa_type     */ hparams.swa_type,
+@@ -3190,7 +3203,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+         /* no_alloc          */ params.no_alloc,
+         /* attn_type_k       */ params.type_k,
+         /* attn_type_v       */ params.type_v,
+-        /* attn_v_trans      */ !cparams.flash_attn,
++        /* attn_v_trans      */ attn_v_trans,
+         /* attn_kv_size      */ cparams.n_ctx_seq,
+         /* attn_n_swa        */ hparams.n_swa,
+         /* attn_swa_type     */ hparams.swa_type,
+@@ -3211,6 +3224,11 @@ llama_model::memory_layers llama_model::get_memory_layers(const llama_memory_par
+ }
+ 
+ llama_memory_i * llama_model::create_memory_attn(const llama_memory_params & params, const llama_cparams & cparams, const memory_layers & layers) const {
++    // [CPU-SPEC] Spec 03: see the note in create_memory()
++    const bool attn_v_trans = !cparams.flash_attn &&
++        (llama_qv_legacy_layout() ||
++         !(llama_qv_op_enabled() && (ggml_is_quantized(params.type_v) || llama_qv_force_layout())));
++
+     llama_kv_cache::layer_filter_cb filter = layers.attn;
+ 
+     // don't filter when n_layer_nextn is repurposed for a router layer the trunk attends
+@@ -3231,7 +3249,7 @@ llama_memory_i * llama_model::create_memory_attn(const llama_memory_params & par
+                 params.no_alloc,
+                 params.type_k,
+                 params.type_v,
+-                !cparams.flash_attn,
++                attn_v_trans,
+                 cparams.offload_kqv,
+                 params.swa_full,
+                 cparams.kv_unified,
+@@ -3252,7 +3270,7 @@ llama_memory_i * llama_model::create_memory_attn(const llama_memory_params & par
+             hparams,
+             params.type_k,
+             params.type_v,
+-            !cparams.flash_attn,
++            attn_v_trans,
+             cparams.offload_kqv,
+             cparams.kv_unified,
+             cparams.n_ctx_seq,
+diff --git a/tools/mtmd/models/models.h b/tools/mtmd/models/models.h
+index 3f41c8a..5c2db7f 100644
+--- a/tools/mtmd/models/models.h
++++ b/tools/mtmd/models/models.h
+@@ -491,8 +491,8 @@ struct mtmd_graph_qwen3tts_spkenc : mtmd_graph {
+ };
+ 
+ struct mtmd_graph_qwen3tts_gen : mtmd_graph {
+-    mtmd_graph_qwen3tts_gen(mtmd_subcontext * ctx, const mtmd_image_f32 & img, mtmd_subctx_gen_process gen_process, int top_k, float top_p)
+-        : mtmd_graph(ctx, img), gen_process(gen_process), top_k(top_k), top_p(top_p) {}
++    mtmd_graph_qwen3tts_gen(mtmd_subcontext * ctx, const mtmd_image_f32 & img, mtmd_subctx_gen_process gen_process, int top_k, float top_p, int n_frames)
++        : mtmd_graph(ctx, img), gen_process(gen_process), top_k(top_k), top_p(top_p), n_frames(n_frames) {}
+     ggml_cgraph * build() override;
+ 
+     // MTMD_SUBCTX_GEN_PROCESS_TOKENIZE: reference clip -> codes and their talker input rows
+@@ -515,6 +515,10 @@ struct mtmd_graph_qwen3tts_gen : mtmd_graph {
+     int   top_k;
+     float top_p;
+ 
++    // real frame count of this call (GEN_WAV only): the tail window may be shorter
++    // than the attention window, so only the frames that are actually needed get computed
++    int   n_frames;
++
+     //
+     // code_gen: backbone hidden state + sampled code0 -> 16 RVQ codes
+     // MTP-style code predictor, one token per codebook
+diff --git a/tools/mtmd/models/qwen3tts-gen.cpp b/tools/mtmd/models/qwen3tts-gen.cpp
+index 8cee944..7b85d40 100644
+--- a/tools/mtmd/models/qwen3tts-gen.cpp
++++ b/tools/mtmd/models/qwen3tts-gen.cpp
+@@ -819,7 +819,9 @@ ggml_cgraph * mtmd_graph_qwen3tts_gen::build() {
+     cb(out_embd, "gen_audio_out", -1);
+ 
+     // ---- MTMD_SUBCTX_GEN_PROCESS_GEN_WAV: 16 RVQ codes -> raw PCM ----
+-    const int n_frames = hparams.wav_tfm_swa; // frames per batch, == the attention window
++    // n_frames is the real frame count of this call; only the tail window can be
++    // shorter than wav_tfm_swa (full windows keep the prefix contract intact)
++    GGML_ASSERT(n_frames > 0 && n_frames <= hparams.wav_tfm_swa);
+ 
+     ggml_tensor * inp_codes = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, n_frames, n_codes);
+     ggml_set_name(inp_codes, "inp_codes");
+diff --git a/tools/mtmd/mtmd-graph.cpp b/tools/mtmd/mtmd-graph.cpp
+index d3e9a42..d39181d 100644
+--- a/tools/mtmd/mtmd-graph.cpp
++++ b/tools/mtmd/mtmd-graph.cpp
+@@ -1159,7 +1159,15 @@ std::unique_ptr<mtmd_graph> mtmd_get_graph_builder(mtmd_subcontext * ctx, const
+                 const auto  gen_process = params ? params->gen_process : MTMD_SUBCTX_GEN_PROCESS_GEN_CODE;
                  const int   top_k = params ? params->top_k : 50;
                  const float top_p = params ? params->top_p : 1.0f;
--                builder = std::make_unique<clip_graph_qwen3tts_gen>(ctx, img, gen_process, top_k, top_p);
+-                builder = std::make_unique<mtmd_graph_qwen3tts_gen>(ctx, img, gen_process, top_k, top_p);
 +                // GEN_WAV: the graph is built for the real frame count, so a short tail
 +                // window does not pay for the full attention window
 +                int n_frames = ctx->model.hparams.wav_tfm_swa;
-+                if (params && params->gen_process == CLIP_GEN_PROCESS_GEN_WAV && params->codes != nullptr) {
++                if (params && params->gen_process == MTMD_SUBCTX_GEN_PROCESS_GEN_WAV && params->codes != nullptr) {
 +                    const int64_t n_codes = ctx->model.gen_code_head_w->ne[2] + 1;
 +                    n_frames = (int) (params->codes->size() / n_codes);
 +                    n_frames = std::max(1, std::min(n_frames, (int) ctx->model.hparams.wav_tfm_swa));
 +                }
-+                builder = std::make_unique<clip_graph_qwen3tts_gen>(ctx, img, gen_process, top_k, top_p, n_frames);
++                builder = std::make_unique<mtmd_graph_qwen3tts_gen>(ctx, img, gen_process, top_k, top_p, n_frames);
              } break;
-         case PROJECTOR_TYPE_YOUTUVL:
+         case PROJECTOR_TYPE_SOPRANO:
              {
-@@ -5305,7 +5313,8 @@ bool clip_encode(struct clip_ctx * ctx, struct clip_encode_params * params) {
-                 if (params->gen_process == CLIP_GEN_PROCESS_GEN_WAV) {
+diff --git a/tools/mtmd/mtmd-subcontext.cpp b/tools/mtmd/mtmd-subcontext.cpp
+index 25dc25c..3ad2215 100644
+--- a/tools/mtmd/mtmd-subcontext.cpp
++++ b/tools/mtmd/mtmd-subcontext.cpp
+@@ -2712,7 +2712,8 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
+                 if (params->gen_process == MTMD_SUBCTX_GEN_PROCESS_GEN_WAV) {
                      GGML_ASSERT(params->codes != nullptr);
  
 -                    // frame-major input to group-major, rear-padded with code 0 up to one window
@@ -2476,7 +2203,7 @@ index 62d146e..8fd8e46 100644
                      const int64_t n_codes  = model.gen_code_head_w->ne[2] + 1;
                      const int64_t n_frames_w = hparams.wav_tfm_swa;
                      const int64_t n_frames   = (int64_t) params->codes->size() / n_codes;
-@@ -5326,10 +5335,10 @@ bool clip_encode(struct clip_ctx * ctx, struct clip_encode_params * params) {
+@@ -2733,10 +2734,10 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
                          }
                      }
  
@@ -2489,68 +2216,23 @@ index 62d146e..8fd8e46 100644
                          }
                      }
                      set_input_i32("inp_codes", codes);
-@@ -5853,15 +5862,6 @@ bool clip_encode(struct clip_ctx * ctx, struct clip_encode_params * params) {
-         auto & out_audio = *params->out_audio;
+@@ -3629,8 +3630,9 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
          out_audio.resize(ggml_nelements(audio));
          ggml_backend_tensor_get(audio, out_audio.data(), 0, ggml_nbytes(audio));
--
--        // drop the tail audio that comes from the code-0 rear padding
--        const int64_t n_codes    = params->codes ? model.gen_code_head_w->ne[2] + 1 : 0;
--        const int64_t n_frames_w = hparams.wav_tfm_swa;
--        const int64_t n_frames   = params->codes ? (int64_t) params->codes->size() / n_codes : n_frames_w;
--        if (n_frames < n_frames_w) {
--            const size_t hop = out_audio.size() / n_frames_w;
--            out_audio.resize((size_t) n_frames * hop);
--        }
-     }
-     if (params->state_out != nullptr) {
-         auto & state_out = *params->state_out;
-diff --git a/tools/mtmd/models/models.h b/tools/mtmd/models/models.h
-index adb5ede..b67bcbf 100644
---- a/tools/mtmd/models/models.h
-+++ b/tools/mtmd/models/models.h
-@@ -248,8 +248,8 @@ struct clip_graph_qwen3tts_spkenc : clip_graph {
- };
  
- struct clip_graph_qwen3tts_gen : clip_graph {
--    clip_graph_qwen3tts_gen(clip_ctx * ctx, const clip_image_f32 & img, clip_gen_process_type gen_process, int top_k, float top_p)
--        : clip_graph(ctx, img), gen_process(gen_process), top_k(top_k), top_p(top_p) {}
-+    clip_graph_qwen3tts_gen(clip_ctx * ctx, const clip_image_f32 & img, clip_gen_process_type gen_process, int top_k, float top_p, int n_frames)
-+        : clip_graph(ctx, img), gen_process(gen_process), top_k(top_k), top_p(top_p), n_frames(n_frames) {}
-     ggml_cgraph * build() override;
- 
-     // which sub-graph build() constructs, fixed at graph-build time
-@@ -259,6 +259,10 @@ struct clip_graph_qwen3tts_gen : clip_graph {
-     int   top_k;
-     float top_p;
- 
-+    // real frame count of this call (GEN_WAV only): the tail window may be shorter
-+    // than the attention window, so only the frames that are actually needed get computed
-+    int   n_frames;
-+
-     //
-     // code_gen: backbone hidden state + sampled code0 -> 16 RVQ codes
-     // MTP-style code predictor, one token per codebook
-diff --git a/tools/mtmd/models/qwen3tts-gen.cpp b/tools/mtmd/models/qwen3tts-gen.cpp
-index 84c77f4..0aabddd 100644
---- a/tools/mtmd/models/qwen3tts-gen.cpp
-+++ b/tools/mtmd/models/qwen3tts-gen.cpp
-@@ -732,7 +732,9 @@ ggml_cgraph * clip_graph_qwen3tts_gen::build() {
-     cb(out_embd, "gen_audio_out", -1);
- 
-     // ---- CLIP_GEN_PROCESS_GEN_WAV: 16 RVQ codes -> raw PCM ----
--    const int n_frames = hparams.wav_tfm_swa; // frames per batch, == the attention window
-+    // n_frames is the real frame count of this call; only the tail window can be
-+    // shorter than wav_tfm_swa (full windows keep the prefix contract intact)
-+    GGML_ASSERT(n_frames > 0 && n_frames <= hparams.wav_tfm_swa);
- 
-     ggml_tensor * inp_codes = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, n_frames, n_codes);
-     ggml_set_name(inp_codes, "inp_codes");
+-        // drop the tail audio that comes from the code-0 rear padding, drama3, fish_s2, yue2 and minimax_music3 have no padding
+-        if (model.proj_type != PROJECTOR_TYPE_DRAMA3_GEN && model.proj_type != PROJECTOR_TYPE_FISH_S2_GEN && model.proj_type != PROJECTOR_TYPE_YUE2_GEN &&
++        // drop the tail audio that comes from the code-0 rear padding, drama3, fish_s2, yue2 and minimax_music3 have no padding.
++        // qwen3tts builds the graph for the real n_frames, so it produces no padding tail to drop
++        if (model.proj_type != PROJECTOR_TYPE_QWEN3TTS_GEN && model.proj_type != PROJECTOR_TYPE_DRAMA3_GEN && model.proj_type != PROJECTOR_TYPE_FISH_S2_GEN && model.proj_type != PROJECTOR_TYPE_YUE2_GEN &&
+                 model.proj_type != PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN && model.proj_type != PROJECTOR_TYPE_REVERB_GEN) {
+             const int64_t n_codes    = params->codes ? model.gen_code_head_w->ne[2] + 1 : 0;
+             const int64_t n_frames_w = hparams.wav_tfm_swa;
 diff --git a/tools/tts/tts.cpp b/tools/tts/tts.cpp
-index 6fd1936..8777cee 100644
+index 238cc82..cea7b6e 100644
 --- a/tools/tts/tts.cpp
 +++ b/tools/tts/tts.cpp
-@@ -7,8 +7,11 @@
+@@ -8,8 +8,11 @@
  #include "mtmd-helper.h"
  
  #include <cstdio>
@@ -2562,7 +2244,7 @@ index 6fd1936..8777cee 100644
  
  /**
   * Please note that this is NOT a production-ready binary.
-@@ -53,9 +56,25 @@ int main(int argc, char ** argv) {
+@@ -54,9 +57,25 @@ int main(int argc, char ** argv) {
  
      mtmd_helper_log_set(common_log_default_callback, nullptr);
  
@@ -2591,7 +2273,7 @@ index 6fd1936..8777cee 100644
      }
      if (params.mmproj.path.empty()) {
          LOG_ERR("no mmproj provided, use --mmproj\n");
-@@ -79,6 +98,8 @@ int main(int argc, char ** argv) {
+@@ -80,6 +99,8 @@ int main(int argc, char ** argv) {
      llama_model    * model = llama_init->model();
      llama_context  * lctx  = llama_init->context();
      common_sampler * smpl  = llama_init->sampler(0);
@@ -2600,39 +2282,78 @@ index 6fd1936..8777cee 100644
      if (!model || !lctx) {
          LOG_ERR("failed to init model/context\n");
          return 1;
-@@ -87,6 +108,10 @@ int main(int argc, char ** argv) {
+@@ -88,6 +109,9 @@ int main(int argc, char ** argv) {
      mtmd_context_params mtmd_params = mtmd_context_params_default();
-     mtmd_params.use_gpu = params.mmproj_use_gpu;
-     mtmd_params.device  = params.mmproj_device;
+     mtmd_params.use_gpu   = params.mmproj_use_gpu;
+     mtmd_params.device    = params.mmproj_device;
 +    // code2wav (the vocoder) runs inside mmproj and defaults to 4 threads only.
 +    // -t N must reach it, otherwise the vocoder stays single-handedly slow no
 +    // matter how many threads the backbone gets.
-+    mtmd_params.n_threads = params.cpuparams.n_threads;
+     mtmd_params.n_threads = params.cpuparams.n_threads;
      mtmd::context_ptr mctx(mtmd_init_from_file(params.mmproj.path.c_str(), model, mtmd_params));
      if (!mctx) {
-         LOG_ERR("failed to load mmproj %s\n", params.mmproj.path.c_str());
-@@ -111,28 +136,108 @@ int main(int argc, char ** argv) {
-         speaker_bitmap.reset(wrapper.bitmap);
-     }
+@@ -136,126 +160,229 @@ int main(int argc, char ** argv) {
+ 
+     // a model with a "tts" chat template (e.g. LFM3-Audio) speaks the prompt rendered from it
+     auto tmpls = common_chat_templates_init(model, "");
+-    std::string prompt;
+-    try {
+-        prompt = common_chat_get_tts_prompt(tmpls.get(), params.prompt, params.tts_lang, params.tts_voice, [&](const std::string & word) {
+-            char buf[512];
+-            return mtmd_gen_audio_g2p(mctx.get(), word.c_str(), buf, sizeof(buf)) > 0 ? std::string(buf) : std::string();
+-        });
+-    } catch (const std::exception & e) {
+-        LOG_ERR("failed to prepare the text to speak: %s\n", e.what());
+-        return 1;
+-    }
+-    if (prompt.empty()) {
+-        prompt = params.prompt;
+-    }
++    // the prompt text goes through the chat template (if any); returns empty on failure
++    auto prepare_prompt = [&](const std::string & text) -> std::string {
++        std::string prompt;
++        try {
++            prompt = common_chat_get_tts_prompt(tmpls.get(), text, params.tts_lang, params.tts_voice, [&](const std::string & word) {
++                char buf[512];
++                return mtmd_gen_audio_g2p(mctx.get(), word.c_str(), buf, sizeof(buf)) > 0 ? std::string(buf) : std::string();
++            });
++        } catch (const std::exception & e) {
++            LOG_ERR("failed to prepare the text to speak: %s\n", e.what());
++            return std::string();
++        }
++        if (prompt.empty()) {
++            prompt = text;
++        }
++        return prompt;
++    };
  
 +    // one pipeline instance for the whole session: anything cached on the instance
 +    // (specials lookup, code2wav graph) is kept alive across iterations
-     mtmd_helper::gen_audio gen(lctx, mctx.get());
--    mtmd_helper_gen_audio_inp inp{};
+     mtmd_helper::gen_audio gen;
+     gen.init(lctx, mctx.get());
+     if (!gen.valid()) {
+         LOG_ERR("the context cannot run the audio generation of this model\n");
+         return 1;
+     }
+-    mtmd_helper_gen_audio_inp inp = mtmd_helper_gen_audio_inp_default();
 -    inp.seq_id      = 0;
--    inp.prompt      = params.prompt.c_str();
--    inp.prompt_len  = params.prompt.size();
+-    inp.prompt      = prompt.c_str();
+-    inp.prompt_len  = prompt.size();
 -    inp.speaker_ref = speaker_bitmap.get();
+-    inp.speaker_ref_text = params.tts_speaker_text.empty() ? nullptr : params.tts_speaker_text.c_str();
 -    inp.lang        = params.tts_lang.c_str();
 -    inp.top_k       = params.sampling.top_k;
 -    inp.top_p       = params.sampling.top_p;
 -    inp.seed        = params.sampling.seed;
--    inp.out_type    = MTMD_HELPER_GEN_AUDIO_OUTTYPE_WAV;
--
+-    // without --temp the audio frames keep the model default, not the CLI default
+-    if (params.sampling.user_sampling_config & common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_TEMP) {
+-        inp.temp    = params.sampling.temp;
+-    }
+ 
 -    //
 -    // stage 1: process prompt via backbone model, generate semantic representation
 -    //
- 
+-
 -    if (gen.set_input(&inp) != 0) {
 -        LOG_ERR("set_input failed\n");
 -        return 1;
@@ -2707,28 +2428,54 @@ index 6fd1936..8777cee 100644
 +            }
 +            text = prompts[iter];
 +        }
+ 
+-    for (;;) {
+-        int32_t ret = gen.step_prompt(llama_n_batch(lctx));
+-        if (ret < 0) {
+-            LOG_ERR("prompt processing failed\n");
++        const std::string prompt = prepare_prompt(text);
++        if (prompt.empty()) {
+             return 1;
+         }
+-        if (ret == 0) {
+-            break;
 +
 +        // backbone KV cache and sampler keep state from the previous run
 +        llama_memory_clear(llama_get_memory(lctx), true);
 +        common_sampler_reset(smpl);
 +
-+        mtmd_helper_gen_audio_inp inp{};
-+        inp.seq_id      = 0;
-+        inp.prompt      = text.c_str();
-+        inp.prompt_len  = text.size();
-+        inp.speaker_ref = speaker_bitmap.get();
-+        inp.lang        = params.tts_lang.c_str();
-+        inp.top_k       = params.sampling.top_k;
-+        inp.top_p       = params.sampling.top_p;
-+        inp.seed        = params.sampling.seed;
-+        inp.out_type    = MTMD_HELPER_GEN_AUDIO_OUTTYPE_WAV;
-+
++        mtmd_helper_gen_audio_inp inp = mtmd_helper_gen_audio_inp_default();
++        inp.seq_id           = 0;
++        inp.prompt           = prompt.c_str();
++        inp.prompt_len       = prompt.size();
++        inp.speaker_ref      = speaker_bitmap.get();
++        inp.speaker_ref_text = params.tts_speaker_text.empty() ? nullptr : params.tts_speaker_text.c_str();
++        inp.lang             = params.tts_lang.c_str();
++        inp.top_k            = params.sampling.top_k;
++        inp.top_p            = params.sampling.top_p;
++        inp.seed             = params.sampling.seed;
++        // without --temp the audio frames keep the model default, not the CLI default
++        if (params.sampling.user_sampling_config & common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_TEMP) {
++            inp.temp = params.sampling.temp;
+         }
+-    }
+ 
+-    // note: some pipelines ignore this token and use the hidden state instead
+-    auto sample_semantic_code = [&]() -> llama_token {
+-        llama_token t = common_sampler_sample(smpl, lctx, -1);
+-        common_sampler_accept(smpl, t, true);
+-        return t;
+-    };
 +        const int64_t t_iter_start_us = ggml_time_us();
 +
 +        //
 +        // stage 1: process prompt via backbone model, generate semantic representation
 +        //
-+
+ 
+-    const int max_new = gen.max_frames(params.n_predict);
+-    int n_frames = 0;
+-    llama_token sampled = sample_semantic_code();
+-    const float * h_state = llama_get_embeddings_ith(lctx, -1);
 +        if (gen.set_input(&inp) != 0) {
 +            LOG_ERR("set_input failed\n");
 +            return 1;
@@ -2736,22 +2483,60 @@ index 6fd1936..8777cee 100644
 +
 +        const int64_t t_prompt_start_us = ggml_time_us();
  
-     for (;;) {
-         int32_t ret = gen.step_prompt(params.n_batch);
-@@ -179,35 +284,49 @@ int main(int argc, char ** argv) {
-         sampled = sample_semantic_code();
-         timings.report(n_frames);
-     }
--    const double t_gen_s = (ggml_time_us() - t_gen_start_us) / 1e6;
--
--    int32_t      sample_rate = 0;
--    const char * data        = nullptr;
--    size_t       data_len    = 0;
--    int64_t      n_samples   = 0;
--    const int64_t t_wav_start_us = ggml_time_us();
--    if (gen.get_output(&sample_rate, &data, &data_len, &n_samples) != 0) {
--        LOG_ERR("get_output failed\n");
--        return 1;
+-    tts_timings timings;
+-    const int64_t t_gen_start_us = ggml_time_us();
++        for (;;) {
++            int32_t ret = gen.step_prompt(llama_n_batch(lctx));
++            if (ret < 0) {
++                LOG_ERR("prompt processing failed\n");
++                return 1;
++            }
++            if (ret == 0) {
++                break;
++            }
++        }
+ 
+-    bool stop = false;
+-    while (!stop && n_frames < max_new) {
+-        const float * h_next = nullptr;
++        // note: some pipelines ignore this token and use the hidden state instead
++        auto sample_semantic_code = [&]() -> llama_token {
++            llama_token t = common_sampler_sample(smpl, lctx, -1);
++            common_sampler_accept(smpl, t, true);
++            return t;
++        };
++
++        const int max_new = gen.max_frames(params.n_predict);
++        int n_frames = 0;
++        llama_token sampled = sample_semantic_code();
++        const float * h_state = llama_get_embeddings_ith(lctx, -1);
++
++        tts_timings timings;
++        const int64_t t_gen_start_us = ggml_time_us();
++
++        bool stop = false;
++        while (!stop && n_frames < max_new) {
++            const float * h_next = nullptr;
++
++            // stage 2+3: semantic --> acoustic details --> audio waveform
++            //            step_gen() runs both stages and returns new h_state for next step
++            if (gen.step_gen(sampled, h_state, &h_next, &stop) != 0) {
++                LOG_ERR("step_gen failed at frame %d\n", n_frames);
++                return 1;
++            }
++            if (!h_next) {
++                break; // stopped without generating a frame
++            }
+ 
+-        // stage 2+3: semantic --> acoustic details --> audio waveform
+-        //            step_gen() runs both stages and returns new h_state for next step
+-        if (gen.step_gen(sampled, h_state, &h_next, &stop) != 0) {
+-            LOG_ERR("step_gen failed at frame %d\n", n_frames);
++            n_frames++;
++            h_state = h_next;
++            sampled = sample_semantic_code();
++            timings.report(n_frames);
++        }
 +        const double t_gen_s = (ggml_time_us() - t_gen_start_us) / 1e6;
 +
 +        int32_t      sample_rate = 0;
@@ -2761,8 +2546,10 @@ index 6fd1936..8777cee 100644
 +        const int64_t t_wav_start_us = ggml_time_us();
 +        if (gen.get_output(&sample_rate, &data, &data_len, &n_samples) != 0) {
 +            LOG_ERR("get_output failed\n");
-+            return 1;
-+        }
+             return 1;
+         }
+-        if (!h_next) {
+-            break; // stopped without generating a frame
 +        const double t_wav_s = (ggml_time_us() - t_wav_start_us) / 1e6;
 +
 +        const double t_prompt_s = (t_gen_start_us - t_prompt_start_us) / 1e6;
@@ -2776,7 +2563,23 @@ index 6fd1936..8777cee 100644
 +        if (!f) {
 +            LOG_ERR("failed to open %s\n", out_path.c_str());
 +            return 1;
-+        }
+         }
+-
+-        n_frames++;
+-        h_state = h_next;
+-        sampled = sample_semantic_code();
+-        timings.report(n_frames);
+-    }
+-    const double t_gen_s = (ggml_time_us() - t_gen_start_us) / 1e6;
+-
+-    int32_t      sample_rate = 0;
+-    const char * data        = nullptr;
+-    size_t       data_len    = 0;
+-    int64_t      n_samples   = 0;
+-    const int64_t t_wav_start_us = ggml_time_us();
+-    if (gen.get_output(&sample_rate, &data, &data_len, &n_samples) != 0) {
+-        LOG_ERR("get_output failed\n");
+-        return 1;
 +        fwrite(data, 1, data_len, f);
 +        fclose(f);
 +

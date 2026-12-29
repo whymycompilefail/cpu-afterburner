@@ -13,8 +13,8 @@
 **一棵 clone 下来就能编译的源码树，外加一份"我们到底改了什么"的 patch。**
 
 ```
-llama.cpp/                     3,455 文件 —— 上游 e351231 + 本 patch 的结果
-patches/cpu-afterburner.patch  24 files, +1792 / -196,  127 KB —— 改动本身
+llama.cpp/                     5,185 文件 —— 上游 4ce0974 + 本 patch 的结果
+patches/cpu-afterburner.patch  25 files, +1723 / -149,  116 KB —— 改动本身
 scripts/setup.sh               cmake 配置 + 编译（不联网、不打 patch）
 scripts/verify-tree.sh         校验这棵树 = 基线 + patch，逐字节
 ```
@@ -66,8 +66,8 @@ decode 是内存带宽瓶颈，两家编译器基本打平；瓶颈在 GEMM 的 
 bash scripts/verify-tree.sh
 ```
 
-它会去上游取 `e351231` 的树（只取 tree，不下载文件内容），然后按 blob 哈希比对，
-要求「与基线不同的文件恰好是 patch 里那 24 个」。这个脚本存在的意义是防止
+它会去上游取 `4ce0974` 的树（只取 tree，不下载文件内容），然后按 blob 哈希比对，
+要求「与基线不同的文件恰好是 patch 里那 25 个」。这个脚本存在的意义是防止
 **源码副本静默腐化**——这正是当初不敢把源码放进仓库的理由，现在用一条命令解决。
 
 ---
@@ -88,6 +88,9 @@ bash scripts/verify-tree.sh
 这里没有一项是"换个更快的库"或者"用更好的量化"。每一项都是**测量指出来之后才动的**，
 而且每项都留下了可以被别人重跑的对照：测量条件写在对应 spec 里，
 跨模型（2B ~ 56B）的原始速度与相对收益见 [docs/cpu-model-benchmarks.md](docs/cpu-model-benchmarks.md)。
+
+> 当前源码树已同步到上游 `4ce0974e706b419540b3b3e94d08210963761654`；`specs/` 里的
+> 性能数字是最早在 `e351231` 上实测的设计记录，功能与实现含义保持不变。
 
 ---
 
@@ -166,13 +169,13 @@ profiler 给出的证据：`MUL_MAT_ID` 的 `max/mean = 1.173`（关键路径白
 
 - **不含权重**。模型自己去 HuggingFace 找。
 - **不含构建产物**（`llama.cpp/build/` 被忽略）。
-- **不含 `llama.cpp/{docs,models}/`**：前者是文档图片，后者是 121 个测试用 vocab gguf
-  （74 MB 二进制）。这两块删掉不影响编译，`verify-tree.sh` 里对它们单独放行。
+- **不含 `llama.cpp/{docs,models}/`**：前者是文档图片，后者是 140 个测试用 vocab gguf
+  （75 MB 二进制）。这两块删掉不影响编译，`verify-tree.sh` 里对它们单独放行。
 - **不含那个"51 题的分数"**。那属于 cpu-intern，且依赖不公开的题池，
   在这里引用它等于不可复现的主张。
 
 ## License
 
 MIT。`llama.cpp/` 是上游 llama.cpp 的副本（同为 MIT，见 `llama.cpp/LICENSE`），
-我们的改动是 `patches/cpu-afterburner.patch` 里那 24 个文件。
+我们的改动是 `patches/cpu-afterburner.patch` 里那 25 个文件。
 移植部分（profiler）来自 smolmaxxing（同为 MIT），已在对应 spec 中标注。
